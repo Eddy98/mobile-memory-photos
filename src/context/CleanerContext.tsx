@@ -48,6 +48,8 @@ export interface CleanerContextValue {
   permissionStatus: LibraryPermissionStatus;
   isHydrating: boolean;
   isIndexingLibrary: boolean;
+  isRebuildingDeck: boolean;
+  rebuildingLabel: string | null;
   indexingProgress: { loaded: number; total: number };
   allAssets: MediaAsset[];
   /** Active top 3 cards ready to render (O(1) slice — never copies the entire library) */
@@ -105,6 +107,8 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
   );
   const [isHydrating, setIsHydrating] = useState(true);
   const [isIndexingLibrary, setIsIndexingLibrary] = useState(false);
+  const [isRebuildingDeck, setIsRebuildingDeck] = useState(false);
+  const [rebuildingLabel, setRebuildingLabel] = useState<string | null>(null);
   const [indexingProgress, setIndexingProgress] = useState({ loaded: 0, total: 0 });
 
   const [allAssets, setAllAssets] = useState<MediaAsset[]>([]);
@@ -280,21 +284,50 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
 
   // Rebuild `sessionQueue` ONLY when library, sort mode, filter, shuffle seed, or explicit
   // queueEpoch changes (NEVER on normal swipes or Undo!).
+  // Defer computation past the next paint frame so any "Shuffling…" / "Sorting…" spinner
+  // actually renders on screen BEFORE heavy sorting runs on huge libraries.
   useEffect(() => {
-    const nextQueue = buildSwipeDeck({
-      allAssets,
-      sortMode: preferences.sortMode,
-      mediaFilter: preferences.mediaFilter,
-      reviewedIds: reviewedIdsRef.current,
-      pendingDeleteIds: new Set(pendingDeleteIdsRef.current),
-      sessionShownIds: sessionShownIdsRef.current,
-      shuffleSeed,
-    });
-    const timer = setTimeout(() => {
+    let cancelled = false;
+    let rafId: number | null = null;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+
+    const runRebuild = () => {
+      if (cancelled) return;
+      const nextQueue = buildSwipeDeck({
+        allAssets,
+        sortMode: preferences.sortMode,
+        mediaFilter: preferences.mediaFilter,
+        reviewedIds: reviewedIdsRef.current,
+        pendingDeleteIds: new Set(pendingDeleteIdsRef.current),
+        sessionShownIds: sessionShownIdsRef.current,
+        shuffleSeed,
+      });
+      if (cancelled) return;
       setSessionQueue(nextQueue);
       setCursorIndex(0);
-    }, 0);
-    return () => clearTimeout(timer);
+      setIsRebuildingDeck(false);
+      setRebuildingLabel(null);
+    };
+
+    const scheduleAfterPaint = () => {
+      timerId = setTimeout(runRebuild, 32);
+    };
+
+    if (typeof requestAnimationFrame === 'function') {
+      rafId = requestAnimationFrame(scheduleAfterPaint);
+    } else {
+      scheduleAfterPaint();
+    }
+
+    return () => {
+      cancelled = true;
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+      }
+      if (timerId !== null) {
+        clearTimeout(timerId);
+      }
+    };
   }, [allAssets, preferences.sortMode, preferences.mediaFilter, shuffleSeed, queueEpoch]);
 
   const assetById = useMemo(() => {
@@ -792,6 +825,17 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
 
   const setSortMode = useCallback(
     (mode: SortMode) => {
+      if (mode === latestPreferencesRef.current.sortMode && mode !== 'shuffle') {
+        return;
+      }
+      if (allAssets.length > 0) {
+        setIsRebuildingDeck(true);
+        setRebuildingLabel(
+          mode === 'shuffle'
+            ? `Shuffling ${allAssets.length.toLocaleString()} items…`
+            : 'Sorting your library…'
+        );
+      }
       setPreferences((prev) => {
         const next = { ...prev, sortMode: mode };
         latestPreferencesRef.current = next;
@@ -799,15 +843,24 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       });
       if (mode === 'shuffle') {
         sessionShownIdsRef.current = new Set();
-        setShuffleSeed((Date.now() ^ Math.floor(Math.random() * 1_000_000)) & 0x7fffffff);
+        setShuffleSeed(
+          (prev) => ((prev ^ Date.now() ^ Math.floor(Math.random() * 1_000_000)) + 1) & 0x7fffffff
+        );
       }
       schedulePersist(true);
     },
-    [schedulePersist]
+    [allAssets.length, schedulePersist]
   );
 
   const setMediaFilter = useCallback(
     (filter: MediaFilter) => {
+      if (filter === latestPreferencesRef.current.mediaFilter) {
+        return;
+      }
+      if (allAssets.length > 0) {
+        setIsRebuildingDeck(true);
+        setRebuildingLabel('Applying filter…');
+      }
       setPreferences((prev) => {
         const next = { ...prev, mediaFilter: filter };
         latestPreferencesRef.current = next;
@@ -815,13 +868,19 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       });
       schedulePersist(true);
     },
-    [schedulePersist]
+    [allAssets.length, schedulePersist]
   );
 
   const reshuffleDeck = useCallback(() => {
+    if (allAssets.length > 0) {
+      setIsRebuildingDeck(true);
+      setRebuildingLabel(`Shuffling ${allAssets.length.toLocaleString()} items…`);
+    }
     sessionShownIdsRef.current = new Set();
-    setShuffleSeed((Date.now() ^ Math.floor(Math.random() * 1_000_000)) & 0x7fffffff);
-  }, []);
+    setShuffleSeed(
+      (prev) => ((prev ^ Date.now() ^ Math.floor(Math.random() * 1_000_000)) + 1) & 0x7fffffff
+    );
+  }, [allAssets.length]);
 
   const updatePreferences = useCallback(
     (patch: Partial<AppPreferences>) => {
@@ -864,6 +923,8 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       permissionStatus,
       isHydrating,
       isIndexingLibrary,
+      isRebuildingDeck,
+      rebuildingLabel,
       indexingProgress,
       allAssets,
       visibleCards,
@@ -910,6 +971,8 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       permissionStatus,
       isHydrating,
       isIndexingLibrary,
+      isRebuildingDeck,
+      rebuildingLabel,
       indexingProgress,
       allAssets,
       visibleCards,

@@ -36,6 +36,8 @@ export default function HomeSwipeScreen() {
     permissionStatus,
     isHydrating,
     isIndexingLibrary,
+    isRebuildingDeck,
+    rebuildingLabel,
     indexingProgress,
     allAssets,
     visibleCards,
@@ -251,12 +253,22 @@ export default function HomeSwipeScreen() {
           accessibilityRole="button"
           accessibilityLabel="Change sort order and media filter"
         >
-          <Ionicons
-            name={sortMeta.icon as keyof typeof Ionicons.glyphMap}
-            size={15}
-            color={COLORS.keep}
-          />
-          <Text style={styles.sortPillText}>{sortMeta.shortLabel}</Text>
+          {isRebuildingDeck ? (
+            <ActivityIndicator size="small" color={COLORS.keep} />
+          ) : (
+            <Ionicons
+              name={sortMeta.icon as keyof typeof Ionicons.glyphMap}
+              size={15}
+              color={COLORS.keep}
+            />
+          )}
+          <Text style={styles.sortPillText}>
+            {isRebuildingDeck
+              ? preferences.sortMode === 'shuffle'
+                ? 'Shuffling…'
+                : 'Sorting…'
+              : sortMeta.shortLabel}
+          </Text>
           {hasFilter && <View style={styles.filterActiveDot} />}
           <Ionicons name="chevron-down" size={14} color={COLORS.textSecondary} />
         </Pressable>
@@ -366,6 +378,19 @@ export default function HomeSwipeScreen() {
               {indexingProgress.total > 0
                 ? `Scanned ${indexingProgress.loaded.toLocaleString()} of ${indexingProgress.total.toLocaleString()} photos & videos`
                 : 'Reading sizes and iCloud status without using extra space'}
+            </Text>
+          </View>
+        ) : isRebuildingDeck ? (
+          <View style={styles.emptyCard}>
+            <ActivityIndicator size="large" color={COLORS.keep} />
+            <Text style={styles.emptyTitle}>
+              {preferences.sortMode === 'shuffle'
+                ? 'Shuffling Your Library…'
+                : 'Updating Deck…'}
+            </Text>
+            <Text style={styles.emptySubtitle}>
+              {rebuildingLabel ??
+                `Preparing ${allAssets.length.toLocaleString()} photos & videos`}
             </Text>
           </View>
         ) : visibleCards.length > 0 ? (
@@ -549,6 +574,8 @@ export default function HomeSwipeScreen() {
         sortMode={preferences.sortMode}
         mediaFilter={preferences.mediaFilter}
         filterCounts={filterCounts}
+        isRebuildingDeck={isRebuildingDeck}
+        rebuildingLabel={rebuildingLabel}
         onClose={() => setSortSheetVisible(false)}
         onSelectSort={(mode) => {
           triggerHaptic('selection', preferences.hapticsEnabled);

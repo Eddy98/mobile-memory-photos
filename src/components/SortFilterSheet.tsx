@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  ActivityIndicator,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -16,6 +17,8 @@ interface SortFilterSheetProps {
   sortMode: SortMode;
   mediaFilter: MediaFilter;
   filterCounts?: Partial<Record<MediaFilter, number>>;
+  isRebuildingDeck?: boolean;
+  rebuildingLabel?: string | null;
   onClose: () => void;
   onSelectSort: (mode: SortMode) => void;
   onSelectFilter: (filter: MediaFilter) => void;
@@ -27,6 +30,8 @@ export function SortFilterSheet({
   sortMode,
   mediaFilter,
   filterCounts,
+  isRebuildingDeck = false,
+  rebuildingLabel,
   onClose,
   onSelectSort,
   onSelectFilter,
@@ -48,6 +53,15 @@ export function SortFilterSheet({
               <Ionicons name="close" size={20} color={COLORS.textSecondary} />
             </Pressable>
           </View>
+
+          {isRebuildingDeck && (
+            <View style={styles.rebuildingBanner}>
+              <ActivityIndicator size="small" color={COLORS.keep} />
+              <Text style={styles.rebuildingBannerText}>
+                {rebuildingLabel ?? 'Updating library order…'}
+              </Text>
+            </View>
+          )}
 
           <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
             <Text style={styles.sectionLabel}>SORT ORDER</Text>
@@ -81,9 +95,12 @@ export function SortFilterSheet({
                       </Text>
                       <Text style={styles.sortDesc}>{option.description}</Text>
                     </View>
-                    {selected && (
-                      <Ionicons name="checkmark-circle" size={22} color={COLORS.keep} />
-                    )}
+                    {selected &&
+                      (isRebuildingDeck ? (
+                        <ActivityIndicator size="small" color={COLORS.keep} />
+                      ) : (
+                        <Ionicons name="checkmark-circle" size={22} color={COLORS.keep} />
+                      ))}
                   </Pressable>
                 );
               })}
@@ -136,8 +153,20 @@ export function SortFilterSheet({
             </View>
           </ScrollView>
 
-        <Pressable style={styles.doneButton} onPress={onClose}>
-          <Text style={styles.doneButtonText}>Done</Text>
+        <Pressable
+          style={[styles.doneButton, isRebuildingDeck && styles.doneButtonBusy]}
+          onPress={onClose}
+        >
+          {isRebuildingDeck ? (
+            <View style={styles.doneBusyRow}>
+              <ActivityIndicator size="small" color={COLORS.background} />
+              <Text style={styles.doneButtonText}>
+                {rebuildingLabel ?? 'Updating…'}
+              </Text>
+            </View>
+          ) : (
+            <Text style={styles.doneButtonText}>Done</Text>
+          )}
         </Pressable>
       </View>
     </View>
@@ -325,9 +354,35 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     alignItems: 'center',
   },
+  doneButtonBusy: {
+    opacity: 0.9,
+  },
+  doneBusyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
   doneButtonText: {
     color: COLORS.background,
     fontSize: 15,
+    fontWeight: '700',
+  },
+  rebuildingBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: RADIUS.md,
+    backgroundColor: 'rgba(16, 185, 129, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(16, 185, 129, 0.35)',
+  },
+  rebuildingBannerText: {
+    color: '#A7F3D0',
+    fontSize: 13,
     fontWeight: '700',
   },
 });
