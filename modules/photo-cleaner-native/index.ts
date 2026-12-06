@@ -61,6 +61,8 @@ interface PhotoCleanerNativeInterface {
     targetHeight: number
   ): Promise<void>;
   deleteAssetsBatchAsync(assetIds: string[]): Promise<NativeBatchDeleteResult>;
+  setFavoriteAsync(assetId: string, isFavorite: boolean): Promise<boolean>;
+  resolveShareFileUriAsync(assetId: string): Promise<string | null>;
   clearTempCacheAsync(): Promise<boolean>;
   addListener?(
     eventName: 'onAssetDownloadProgress',

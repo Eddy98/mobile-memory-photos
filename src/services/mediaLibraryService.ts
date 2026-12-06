@@ -75,13 +75,28 @@ function estimateFallbackFileSize(
   return Math.round(Math.max(450_000, megapixels * 260_000));
 }
 
+function toPhUri(assetId: string): string {
+  return assetId.startsWith('ph://') ? assetId : `ph://${assetId}`;
+}
+
 function mapNativeRecordToAsset(record: NativeMediaAssetRecord): MediaAsset {
+  const subtypes = normalizeSubtypes(record.subtypes);
+  const phUri = toPhUri(record.id);
+  const isLocalPhoto = record.mediaType === 'photo' && !record.isInCloud;
+  const isLocalDirectVideo =
+    record.mediaType === 'video' && !record.isInCloud && !subtypes.includes('slomo');
+
   return {
     id: record.id,
-    uri: '',
+    // Local photos & regular videos render directly via `ph://` hardware downsampling
+    // (10ms, zero JPEG disk thrashing), while iCloud/Slo-Mo assets resolve via native
+    // PhotoCleanerNativeModule with live download progress bars!
+    uri: isLocalPhoto ? phUri : '',
+    thumbnailUri: phUri,
+    videoUri: isLocalDirectVideo ? phUri : undefined,
     filename: record.filename,
     mediaType: record.mediaType,
-    subtypes: normalizeSubtypes(record.subtypes),
+    subtypes,
     width: record.width,
     height: record.height,
     creationTime: record.creationTime,
@@ -483,6 +498,10 @@ export async function resolveLocalFileUri(
     const native = getPhotoCleanerNativeModule();
     if (!native) return null;
     try {
+      const shareUri = await native.resolveShareFileUriAsync(asset.id);
+      if (shareUri) {
+        return shareUri;
+      }
       const res = await native.resolveMediaForViewingAsync(asset.id, true, 4096);
       return res.uri;
     } catch {
@@ -561,8 +580,18 @@ export async function setAssetFavoriteStatus(
   if (backend === 'demo') {
     return true;
   }
+  if (backend === 'native-ios') {
+    const native = getPhotoCleanerNativeModule();
+    if (native) {
+      try {
+        return await native.setFavoriteAsync(asset.id, isFavorite);
+      } catch {
+        return false;
+      }
+    }
+  }
   try {
-    const handle = new MediaLibrary.Asset(asset.id);
+    const handle = new MediaLibrary.Asset(toPhUri(asset.id));
     await handle.setFavorite(isFavorite);
     return true;
   } catch {

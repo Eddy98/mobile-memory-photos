@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { AppState } from 'react-native';
 import {
   AppPreferences,
   AssetDownloadState,
@@ -282,6 +283,31 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
     };
   }, [initialBackend, loadAssetsForBackend]);
 
+  // Re-check photo permissions whenever the user returns from iOS Settings after enabling access
+  useEffect(() => {
+    if (backend === 'demo') {
+      return;
+    }
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState !== 'active') {
+        return;
+      }
+      if (permissionStatus === 'denied' || permissionStatus === 'undetermined') {
+        void getLibraryPermissionStatus(backend).then((freshStatus) => {
+          if (freshStatus !== permissionStatus) {
+            setPermissionStatus(freshStatus);
+            if (freshStatus === 'granted' || freshStatus === 'limited') {
+              void loadAssetsForBackend(backend);
+            }
+          }
+        });
+      }
+    });
+    return () => {
+      sub.remove();
+    };
+  }, [backend, permissionStatus, loadAssetsForBackend]);
+
   // Rebuild `sessionQueue` ONLY when library, sort mode, filter, shuffle seed, or explicit
   // queueEpoch changes (NEVER on normal swipes or Undo!).
   // Defer computation past the next paint frame so any "Shuffling…" / "Sorting…" spinner
@@ -501,10 +527,6 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
 
   const getLocalFileUri = useCallback(
     async (asset: MediaAsset): Promise<string | null> => {
-      const existing = downloadStatesRef.current[asset.id]?.resolvedUri;
-      if (existing && existing.startsWith('file://')) {
-        return existing;
-      }
       return await resolveLocalFileUri(backend, asset);
     },
     [backend]

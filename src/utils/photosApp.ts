@@ -70,41 +70,43 @@ export async function shareLocalMediaFile(
     };
   }
 
+  // If the file is already staged inside our app's readable Paths.cache directory (e.g. from
+  // native PhotoCleanerNativeModule's share export or video cache), share it directly with
+  // ZERO extra byte-for-byte file copy!
+  const cacheRootUri = Paths.cache.uri;
+  const alreadyInAppCache = Boolean(cacheRootUri && localFileUri.startsWith(cacheRootUri));
+
   let shareUri = localFileUri;
   let stagedFile: File | null = null;
-  try {
-    const shareDir = new Directory(Paths.cache, SHARE_STAGING_SUBDIR);
-    if (!shareDir.exists) {
-      shareDir.create({ intermediates: true, idempotent: true });
+  if (!alreadyInAppCache) {
+    try {
+      const shareDir = new Directory(Paths.cache, SHARE_STAGING_SUBDIR);
+      if (!shareDir.exists) {
+        shareDir.create({ intermediates: true, idempotent: true });
+      }
+      const safeName = sanitizeFilenameForShare(
+        filename,
+        mediaType === 'video' ? '.mov' : '.jpg'
+      );
+      const targetFile = new File(shareDir, safeName);
+      if (targetFile.exists) {
+        targetFile.delete();
+      }
+      const sourceFile = new File(localFileUri);
+      await sourceFile.copy(targetFile);
+      shareUri = targetFile.uri;
+      stagedFile = targetFile;
+    } catch {
+      shareUri = localFileUri;
     }
-    const safeName = sanitizeFilenameForShare(
-      filename,
-      mediaType === 'video' ? '.mov' : '.jpg'
-    );
-    const targetFile = new File(shareDir, safeName);
-    if (targetFile.exists) {
-      targetFile.delete();
-    }
-    const sourceFile = new File(localFileUri);
-    await sourceFile.copy(targetFile);
-    shareUri = targetFile.uri;
-    stagedFile = targetFile;
-  } catch {
-    shareUri = localFileUri;
   }
 
   try {
     const available = await Sharing.isAvailableAsync();
     if (available) {
-      const uti =
-        mediaType === 'video'
-          ? 'public.movie'
-          : filename.toLowerCase().endsWith('.png')
-            ? 'public.png'
-            : 'public.image';
-
+      // Omit `UTI` so expo-sharing's SharingModule skips its main-thread `prepareShareUrl`
+      // second copy; UIActivityViewController infers the exact UTType from the file extension.
       await Sharing.shareAsync(shareUri, {
-        UTI: uti,
         dialogTitle: filename,
       });
       return { opened: true };

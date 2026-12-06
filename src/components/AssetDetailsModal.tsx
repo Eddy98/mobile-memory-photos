@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { MediaAsset } from '../types/media';
@@ -29,6 +29,22 @@ export function AssetDetailsModal({
 }: AssetDetailsModalProps) {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<'preview' | 'favorite' | null>(null);
+  const prewarmedRef = useRef<{ assetId: string; promise: Promise<string | null> } | null>(null);
+
+  // Pre-warm local file resolution as soon as the user opens the Info modal so tapping Share
+  // opens the native iOS Share Sheet with minimal delay.
+  useEffect(() => {
+    if (!visible || !asset || !onResolveLocalUri) {
+      return;
+    }
+    if (prewarmedRef.current?.assetId === asset.id) {
+      return;
+    }
+    prewarmedRef.current = {
+      assetId: asset.id,
+      promise: onResolveLocalUri(asset).catch(() => null),
+    };
+  }, [visible, asset, onResolveLocalUri]);
 
   if (!asset || !visible) {
     return null;
@@ -89,7 +105,12 @@ export function AssetDetailsModal({
     setFeedback(null);
     setBusyAction('preview');
     try {
-      const localUri = onResolveLocalUri ? await onResolveLocalUri(asset) : null;
+      const localUri =
+        prewarmedRef.current?.assetId === asset.id
+          ? await prewarmedRef.current.promise
+          : onResolveLocalUri
+            ? await onResolveLocalUri(asset)
+            : null;
       const result = await shareLocalMediaFile(
         localUri ?? '',
         asset.filename,
@@ -172,7 +193,9 @@ export function AssetDetailsModal({
               ) : (
                 <Ionicons name="share-outline" size={17} color={COLORS.cloud} />
               )}
-              <Text style={styles.quickActionText}>Share</Text>
+              <Text style={styles.quickActionText}>
+                {busyAction === 'preview' ? 'Preparing…' : 'Share'}
+              </Text>
             </Pressable>
 
             {onToggleFavorite && (

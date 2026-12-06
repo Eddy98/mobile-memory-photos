@@ -68,7 +68,7 @@ private final class ActiveRequestRegistry {
   }
 }
 
-public class PhotoCleanerNativeModule: Module {
+public final class PhotoCleanerNativeModule: Module {
   private let cachingManager = PHCachingImageManager()
   private let requestRegistry = ActiveRequestRegistry()
   private let workQueue = DispatchQueue(label: "com.swipeclean.photokit.work", qos: .userInitiated)
@@ -291,6 +291,64 @@ public class PhotoCleanerNativeModule: Module {
             "cancelled": userCancelled,
             "error": error?.localizedDescription ?? "Deletion was not completed."
           ])
+        }
+      }
+    }
+
+    /// Toggles the Apple Photos favorite heart directly via PHAssetChangeRequest.
+    AsyncFunction("setFavoriteAsync") { (assetId: String, isFavorite: Bool, promise: Promise) in
+      guard let asset = self.fetchSingleAsset(assetId) else {
+        promise.resolve(false)
+        return
+      }
+      PHPhotoLibrary.shared().performChanges({
+        let request = PHAssetChangeRequest(for: asset)
+        request.isFavorite = isFavorite
+      }) { success, _ in
+        promise.resolve(success)
+      }
+    }
+
+    /// Exports the raw original asset file into app cache with its clean filename for fast,
+    /// zero-reencode iOS Share Sheet sharing via PHAssetResourceManager.
+    AsyncFunction("resolveShareFileUriAsync") { (assetId: String, promise: Promise) in
+      self.workQueue.async {
+        guard let asset = self.fetchSingleAsset(assetId) else {
+          promise.resolve(nil)
+          return
+        }
+        let resources = PHAssetResource.assetResources(for: asset)
+        let preferredTypes: [PHAssetResourceType] = asset.mediaType == .video
+          ? [.fullSizeVideo, .video]
+          : [.fullSizePhoto, .photo]
+        let chosen = preferredTypes.lazy.compactMap { t in resources.first(where: { $0.type == t }) }.first
+          ?? resources.first
+
+        guard let resource = chosen else {
+          promise.resolve(nil)
+          return
+        }
+
+        let shareDir = self.cacheRootDirectory.appendingPathComponent("share", isDirectory: true)
+        try? FileManager.default.createDirectory(at: shareDir, withIntermediateDirectories: true)
+
+        let rawName = resource.originalFilename.isEmpty
+          ? (asset.mediaType == .video ? "video.mov" : "photo.jpg")
+          : resource.originalFilename
+        let safeName = rawName.replacingOccurrences(of: "/", with: "_")
+        let destURL = shareDir.appendingPathComponent(safeName)
+        try? FileManager.default.removeItem(at: destURL)
+
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = true
+
+        PHAssetResourceManager.default().writeData(for: resource, toFile: destURL, options: options) { error in
+          if error == nil {
+            promise.resolve(destURL.absoluteString)
+          } else {
+            try? FileManager.default.removeItem(at: destURL)
+            promise.resolve(nil)
+          }
         }
       }
     }

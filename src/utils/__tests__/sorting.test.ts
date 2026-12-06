@@ -224,6 +224,46 @@ describe('buildSwipeDeck sorting & review rules', () => {
     });
     expect(afterUndoSecond[0].id).toBe(secondId);
   });
+
+  it('shuffles 10,000 items deterministically and rapidly without dropping or duplicating IDs', () => {
+    const largeLibrary: MediaAsset[] = Array.from({ length: 10_000 }, (_, i) =>
+      makeAsset({
+        id: `ph://ASSET-${i.toString(16).padStart(8, '0')}/L0/001`,
+        creationTime: 1_700_000_000_000 + i * 1000,
+      })
+    );
+
+    const start = Date.now();
+    const firstPass = buildSwipeDeck({
+      allAssets: largeLibrary,
+      sortMode: 'shuffle',
+      mediaFilter: 'all',
+      reviewedIds: new Set(),
+      pendingDeleteIds: new Set(),
+      sessionShownIds: new Set(),
+      shuffleSeed: 20261206,
+    });
+    const elapsedMs = Date.now() - start;
+
+    const secondPass = buildSwipeDeck({
+      allAssets: largeLibrary,
+      sortMode: 'shuffle',
+      mediaFilter: 'all',
+      reviewedIds: new Set(),
+      pendingDeleteIds: new Set(),
+      sessionShownIds: new Set(),
+      shuffleSeed: 20261206,
+    });
+
+    expect(firstPass).toHaveLength(10_000);
+    expect(new Set(firstPass.map((a) => a.id)).size).toBe(10_000);
+    expect(firstPass.slice(0, 25).map((a) => a.id)).toEqual(
+      secondPass.slice(0, 25).map((a) => a.id)
+    );
+    // Ensure it actually shuffled (not sequential) and ran fast (< 500ms even on slow CI)
+    expect(firstPass[0].id).not.toBe(largeLibrary[0].id);
+    expect(elapsedMs).toBeLessThan(500);
+  });
 });
 
 describe('matchesMediaFilter', () => {
