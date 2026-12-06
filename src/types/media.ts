@@ -79,6 +79,21 @@ export interface AppPreferences {
   videosMutedByDefault: boolean;
   downloadICloudOnCellular: boolean;
   hapticsEnabled: boolean;
+  hasCompletedTutorial: boolean;
+}
+
+export type DuplicateGroupKind = 'exact' | 'similar' | 'visual';
+
+export interface DuplicateGroup {
+  id: string;
+  kind: DuplicateGroupKind;
+  reason: string;
+  assets: MediaAsset[];
+  bestAssetId: string;
+  /** Bytes freed if keeping only the recommended best shot */
+  reclaimableBytes: number;
+  /** Bytes freed if staging the entire set for deletion */
+  totalBytes: number;
 }
 
 export interface SessionDeletionSummary {
@@ -102,4 +117,5 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   videosMutedByDefault: true,
   downloadICloudOnCellular: true,
   hapticsEnabled: true,
+  hasCompletedTutorial: false,
 };

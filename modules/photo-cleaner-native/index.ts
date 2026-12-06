@@ -63,6 +63,7 @@ interface PhotoCleanerNativeInterface {
   deleteAssetsBatchAsync(assetIds: string[]): Promise<NativeBatchDeleteResult>;
   setFavoriteAsync(assetId: string, isFavorite: boolean): Promise<boolean>;
   resolveShareFileUriAsync(assetId: string): Promise<string | null>;
+  computeVisualFingerprintsAsync(assetIds: string[]): Promise<Record<string, string>>;
   clearTempCacheAsync(): Promise<boolean>;
   addListener?(
     eventName: 'onAssetDownloadProgress',

@@ -12,6 +12,7 @@ import {
   AppPreferences,
   AssetDownloadState,
   DEFAULT_PREFERENCES,
+  DuplicateGroup,
   LibraryPermissionStatus,
   MediaAsset,
   MediaFilter,
@@ -20,11 +21,13 @@ import {
   SwipeHistoryEntry,
 } from '../types/media';
 import { buildSwipeDeck, matchesMediaFilter } from '../utils/sorting';
+import { findDuplicatePhotoGroups } from '../utils/duplicateDetection';
 import { createDemoAssets } from '../services/demoAssets';
 import {
   BatchDeleteOutcome,
   cancelAssetDownload,
   clearTemporaryMediaCache,
+  computeVisualFingerprints,
   deleteAssetsInBatch,
   detectBestBackend,
   fetchAllLibraryAssets,
@@ -65,6 +68,11 @@ export interface CleanerContextValue {
   isAssetReviewed: (assetId: string) => boolean;
   undoCount: number;
   canUndo: boolean;
+  duplicateGroups: DuplicateGroup[];
+  duplicateReclaimableBytes: number;
+  isScanningVisualDuplicates: boolean;
+  visualScanProgress: { scanned: number; total: number } | null;
+  hasCompletedVisualScan: boolean;
   preferences: AppPreferences;
   downloadStates: Record<string, AssetDownloadState>;
   thumbnailUris: Record<string, string>;
@@ -77,6 +85,9 @@ export interface CleanerContextValue {
   reloadLibrary: () => Promise<void>;
   swipeRight: (asset: MediaAsset) => void;
   swipeLeft: (asset: MediaAsset) => void;
+  stageMultipleForDelete: (assets: MediaAsset[]) => void;
+  keepAllInDuplicateGroup: (assets: MediaAsset[]) => void;
+  runDeepVisualDuplicateScan: () => Promise<number>;
   undoLastSwipe: () => SwipeHistoryEntry | null;
   restoreFromTrash: (assetId: string) => void;
   clearTrashBin: () => void;
@@ -136,6 +147,14 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
   const [thumbnailUris, setThumbnailUris] = useState<Record<string, string>>({});
   const [lastDeletionSummary, setLastDeletionSummary] =
     useState<SessionDeletionSummary | null>(null);
+  const [dismissedDuplicateIds, setDismissedDuplicateIds] = useState<Set<string>>(() => new Set());
+  const [visualHashes, setVisualHashes] = useState<Record<string, string>>({});
+  const [isScanningVisualDuplicates, setIsScanningVisualDuplicates] = useState(false);
+  const [visualScanProgress, setVisualScanProgress] = useState<{
+    scanned: number;
+    total: number;
+  } | null>(null);
+  const [hasCompletedVisualScan, setHasCompletedVisualScan] = useState(false);
 
   const isHydratedRef = useRef(false);
   const inflightThumbnailsRef = useRef<Set<string>>(new Set());
@@ -378,6 +397,20 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
   const pendingFreedBytes = useMemo(
     () => pendingDeletes.reduce((acc, item) => acc + item.fileSize, 0),
     [pendingDeletes]
+  );
+
+  const duplicateGroups = useMemo(() => {
+    return findDuplicatePhotoGroups({
+      allAssets,
+      pendingDeleteIds: new Set(pendingDeleteIds),
+      dismissedAssetIds: dismissedDuplicateIds,
+      visualHashes: Object.keys(visualHashes).length > 0 ? visualHashes : undefined,
+    });
+  }, [allAssets, pendingDeleteIds, dismissedDuplicateIds, visualHashes]);
+
+  const duplicateReclaimableBytes = useMemo(
+    () => duplicateGroups.reduce((acc, group) => acc + group.reclaimableBytes, 0),
+    [duplicateGroups]
   );
 
   // O(1) top-3 visible slice — never iterates the full library on swipe!
@@ -639,6 +672,9 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
     setPermissionStatus('granted');
     historyRef.current = [];
     sessionShownIdsRef.current = new Set();
+    setDismissedDuplicateIds(new Set());
+    setVisualHashes({});
+    setHasCompletedVisualScan(false);
     setUndoCount(0);
     setDownloadStates({});
     void loadAssetsForBackend('demo');
@@ -649,6 +685,9 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
     setBackend(realBackend);
     historyRef.current = [];
     sessionShownIdsRef.current = new Set();
+    setDismissedDuplicateIds(new Set());
+    setVisualHashes({});
+    setHasCompletedVisualScan(false);
     setUndoCount(0);
     setDownloadStates({});
     const status = await getLibraryPermissionStatus(realBackend);
@@ -721,6 +760,104 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
     },
     [backend, schedulePersist]
   );
+
+  const stageMultipleForDelete = useCallback(
+    (assets: MediaAsset[]) => {
+      if (assets.length === 0) return;
+
+      const existingSet = new Set(pendingDeleteIdsRef.current);
+      const newlyStaged: MediaAsset[] = [];
+
+      for (const asset of assets) {
+        if (!existingSet.has(asset.id)) {
+          existingSet.add(asset.id);
+          newlyStaged.push(asset);
+          sessionShownIdsRef.current.add(asset.id);
+          cancelAssetDownload(backend, asset.id);
+        }
+      }
+
+      if (newlyStaged.length === 0) return;
+
+      const nextPending = [
+        ...pendingDeleteIdsRef.current,
+        ...newlyStaged.map((item) => item.id),
+      ];
+      pendingDeleteIdsRef.current = nextPending;
+      setPendingDeleteIds(nextPending);
+
+      const stagedIds = new Set(newlyStaged.map((item) => item.id));
+      setSessionQueue((prev) => prev.filter((item) => !stagedIds.has(item.id)));
+      setQueueEpoch((e) => e + 1);
+      schedulePersist(true);
+    },
+    [backend, schedulePersist]
+  );
+
+  const keepAllInDuplicateGroup = useCallback(
+    (assets: MediaAsset[]) => {
+      if (assets.length === 0) return;
+      setDismissedDuplicateIds((prev) => {
+        const next = new Set(prev);
+        for (const asset of assets) {
+          next.add(asset.id);
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const runDeepVisualDuplicateScan = useCallback(async (): Promise<number> => {
+    if (backend !== 'native-ios' || isScanningVisualDuplicates) {
+      return duplicateGroups.length;
+    }
+
+    const candidatePhotos = allAssets.filter(
+      (a) => a.mediaType === 'photo' && !a.isInCloud && !visualHashes[a.id]
+    );
+    if (candidatePhotos.length === 0) {
+      setHasCompletedVisualScan(true);
+      return duplicateGroups.length;
+    }
+
+    setIsScanningVisualDuplicates(true);
+    setVisualScanProgress({ scanned: 0, total: candidatePhotos.length });
+
+    try {
+      const batchSize = 120;
+      const accumulated: Record<string, string> = { ...visualHashes };
+      let scanned = 0;
+
+      for (let i = 0; i < candidatePhotos.length; i += batchSize) {
+        const batchIds = candidatePhotos.slice(i, i + batchSize).map((item) => item.id);
+        const batchHashes = await computeVisualFingerprints(backend, batchIds);
+        Object.assign(accumulated, batchHashes);
+        scanned = Math.min(candidatePhotos.length, i + batchIds.length);
+        setVisualScanProgress({ scanned, total: candidatePhotos.length });
+      }
+
+      setVisualHashes(accumulated);
+      setHasCompletedVisualScan(true);
+      const updated = findDuplicatePhotoGroups({
+        allAssets,
+        pendingDeleteIds: new Set(pendingDeleteIdsRef.current),
+        dismissedAssetIds: dismissedDuplicateIds,
+        visualHashes: accumulated,
+      });
+      return updated.length;
+    } finally {
+      setIsScanningVisualDuplicates(false);
+      setVisualScanProgress(null);
+    }
+  }, [
+    backend,
+    isScanningVisualDuplicates,
+    allAssets,
+    visualHashes,
+    dismissedDuplicateIds,
+    duplicateGroups.length,
+  ]);
 
   const undoLastSwipe = useCallback((): SwipeHistoryEntry | null => {
     if (historyRef.current.length === 0) {
@@ -959,6 +1096,11 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       isAssetReviewed,
       undoCount,
       canUndo: undoCount > 0,
+      duplicateGroups,
+      duplicateReclaimableBytes,
+      isScanningVisualDuplicates,
+      visualScanProgress,
+      hasCompletedVisualScan,
       preferences,
       downloadStates,
       thumbnailUris,
@@ -971,6 +1113,9 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       reloadLibrary,
       swipeRight,
       swipeLeft,
+      stageMultipleForDelete,
+      keepAllInDuplicateGroup,
+      runDeepVisualDuplicateScan,
       undoLastSwipe,
       restoreFromTrash,
       clearTrashBin,
@@ -1006,6 +1151,11 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       reviewedCount,
       isAssetReviewed,
       undoCount,
+      duplicateGroups,
+      duplicateReclaimableBytes,
+      isScanningVisualDuplicates,
+      visualScanProgress,
+      hasCompletedVisualScan,
       preferences,
       downloadStates,
       thumbnailUris,
@@ -1018,6 +1168,9 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       reloadLibrary,
       swipeRight,
       swipeLeft,
+      stageMultipleForDelete,
+      keepAllInDuplicateGroup,
+      runDeepVisualDuplicateScan,
       undoLastSwipe,
       restoreFromTrash,
       clearTrashBin,

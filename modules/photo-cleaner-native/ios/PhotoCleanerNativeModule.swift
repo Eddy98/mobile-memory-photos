@@ -353,6 +353,48 @@ public final class PhotoCleanerNativeModule: Module {
       }
     }
 
+    /// Computes 64-bit perceptual difference hashes (dHash, 16-char hex) for a batch of local
+    /// photos using fast 64x64 PhotoKit thumbnails (never triggers iCloud network downloads).
+    AsyncFunction("computeVisualFingerprintsAsync") { (assetIds: [String], promise: Promise) in
+      self.workQueue.async {
+        guard !assetIds.isEmpty else {
+          promise.resolve([:] as [String: String])
+          return
+        }
+
+        let fetchResult = PHAsset.fetchAssets(withLocalIdentifiers: assetIds, options: nil)
+        var hashes: [String: String] = [:]
+        hashes.reserveCapacity(fetchResult.count)
+
+        let options = PHImageRequestOptions()
+        options.isSynchronous = true
+        options.deliveryMode = .fastFormat
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = false
+
+        let targetSize = CGSize(width: 64, height: 64)
+        let manager = PHImageManager.default()
+
+        fetchResult.enumerateObjects { asset, _, _ in
+          guard asset.mediaType == .image else { return }
+          autoreleasepool {
+            manager.requestImage(
+              for: asset,
+              targetSize: targetSize,
+              contentMode: .aspectFill,
+              options: options
+            ) { image, _ in
+              if let cgImage = image?.cgImage, let hex = Self.computeDHash64(cgImage: cgImage) {
+                hashes[asset.localIdentifier] = hex
+              }
+            }
+          }
+        }
+
+        promise.resolve(hashes)
+      }
+    }
+
     /// Cleans up SwipeClean's own temporary thumbnail & preview cache so the app never wastes storage.
     AsyncFunction("clearTempCacheAsync") { () -> Bool in
       let fm = FileManager.default
@@ -365,6 +407,42 @@ public final class PhotoCleanerNativeModule: Module {
   }
 
   // MARK: - Private Helpers
+
+  /// Computes a standard 64-bit perceptual difference hash (9x8 grayscale luminance comparison).
+  private static func computeDHash64(cgImage: CGImage) -> String? {
+    let width = 9
+    let height = 8
+    var pixels = [UInt8](repeating: 0, count: width * height)
+    let colorSpace = CGColorSpaceCreateDeviceGray()
+
+    guard let ctx = CGContext(
+      data: &pixels,
+      width: width,
+      height: height,
+      bitsPerComponent: 8,
+      bytesPerRow: width,
+      space: colorSpace,
+      bitmapInfo: CGImageAlphaInfo.none.rawValue
+    ) else {
+      return nil
+    }
+
+    ctx.interpolationQuality = .low
+    ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+    var hash: UInt64 = 0
+    for y in 0..<height {
+      let rowOffset = y * width
+      for x in 0..<(width - 1) {
+        hash <<= 1
+        if pixels[rowOffset + x] > pixels[rowOffset + x + 1] {
+          hash |= 1
+        }
+      }
+    }
+
+    return String(format: "%016llx", hash)
+  }
 
   private func mapAuthorizationStatus(_ status: PHAuthorizationStatus) -> String {
     switch status {

@@ -49,6 +49,24 @@ export function createDemoAssets(): MediaAsset[] {
       isFavorite: true,
     },
     {
+      id: 'demo-photo-mountain-copy',
+      uri: 'https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=1200&q=85',
+      thumbnailUri:
+        'https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=240&q=45',
+      filename: 'IMG_8819 (1).HEIC',
+      mediaType: 'photo',
+      subtypes: ['hdr'],
+      width: 4032,
+      height: 3024,
+      creationTime: NOW - 4 * DAY_MS + 800,
+      modificationTime: NOW - 4 * DAY_MS + 800,
+      duration: 0,
+      fileSize: 6_840_000, // 6.8 MB exact duplicate
+      fileSizeKnown: true,
+      isInCloud: false,
+      isFavorite: false,
+    },
+    {
       id: 'demo-screenshot-receipt',
       uri: 'https://images.unsplash.com/photo-1554224155-6726b3ff858f?auto=format&fit=crop&w=1080&q=80',
       thumbnailUri:
@@ -119,6 +137,42 @@ export function createDemoAssets(): MediaAsset[] {
       modificationTime: NOW - 45 * DAY_MS,
       duration: 0,
       fileSize: 5_450_000, // 5.5 MB
+      fileSizeKnown: true,
+      isInCloud: false,
+      isFavorite: false,
+    },
+    {
+      id: 'demo-photo-coffee-burst-2',
+      uri: 'https://images.unsplash.com/photo-1495474472287-4d71bcdd2085?auto=format&fit=crop&w=1080&q=80',
+      thumbnailUri:
+        'https://images.unsplash.com/photo-1495474472287-4d71bcdd2085?auto=format&fit=crop&w=240&q=45',
+      filename: 'IMG_8413.HEIC',
+      mediaType: 'photo',
+      subtypes: [],
+      width: 4032,
+      height: 3024,
+      creationTime: NOW - 45 * DAY_MS + 1400,
+      modificationTime: NOW - 45 * DAY_MS + 1400,
+      duration: 0,
+      fileSize: 5_210_000, // 5.2 MB rapid retake #2
+      fileSizeKnown: true,
+      isInCloud: false,
+      isFavorite: false,
+    },
+    {
+      id: 'demo-photo-coffee-burst-3',
+      uri: 'https://images.unsplash.com/photo-1495474472287-4d71bcdd2085?auto=format&fit=crop&w=1080&q=75',
+      thumbnailUri:
+        'https://images.unsplash.com/photo-1495474472287-4d71bcdd2085?auto=format&fit=crop&w=240&q=45',
+      filename: 'IMG_8414.HEIC',
+      mediaType: 'photo',
+      subtypes: [],
+      width: 4032,
+      height: 3024,
+      creationTime: NOW - 45 * DAY_MS + 2900,
+      modificationTime: NOW - 45 * DAY_MS + 2900,
+      duration: 0,
+      fileSize: 5_100_000, // 5.1 MB rapid retake #3
       fileSizeKnown: true,
       isInCloud: false,
       isFavorite: false,

@@ -660,6 +660,24 @@ export async function deleteAssetsInBatch(
   }
 }
 
+export async function computeVisualFingerprints(
+  backend: MediaBackendMode,
+  assetIds: string[]
+): Promise<Record<string, string>> {
+  if (backend !== 'native-ios' || assetIds.length === 0) {
+    return {};
+  }
+  const native = getPhotoCleanerNativeModule();
+  if (!native) {
+    return {};
+  }
+  try {
+    return await native.computeVisualFingerprintsAsync(assetIds);
+  } catch {
+    return {};
+  }
+}
+
 export async function clearTemporaryMediaCache(backend: MediaBackendMode): Promise<void> {
   if (backend === 'native-ios') {
     try {

@@ -29,6 +29,7 @@ import { OnboardingView } from '../components/OnboardingView';
 import { PanoramaViewer } from '../components/PanoramaViewer';
 import { VideoFullscreenViewer } from '../components/VideoFullscreenViewer';
 import { VideoPlaybackSnapshot, VideoResumeState } from '../components/VideoCardPlayer';
+import { FeatureTutorialModal } from '../components/FeatureTutorialModal';
 
 export default function HomeSwipeScreen() {
   const {
@@ -49,6 +50,7 @@ export default function HomeSwipeScreen() {
     isAssetReviewed,
     undoCount,
     canUndo,
+    duplicateGroups,
     preferences,
     downloadStates,
     thumbnailUris,
@@ -67,6 +69,7 @@ export default function HomeSwipeScreen() {
     setSortMode,
     setMediaFilter,
     reshuffleDeck,
+    updatePreferences,
     resetReviewedHistory,
   } = useCleaner();
 
@@ -166,6 +169,18 @@ export default function HomeSwipeScreen() {
     []
   );
 
+  const showTutorial =
+    !isHydrating &&
+    !isIndexingLibrary &&
+    permissionStatus !== 'undetermined' &&
+    permissionStatus !== 'denied' &&
+    !preferences.hasCompletedTutorial;
+
+  const handleFinishTutorial = useCallback(() => {
+    triggerHaptic('selection', preferences.hapticsEnabled);
+    updatePreferences({ hasCompletedTutorial: true });
+  }, [preferences.hapticsEnabled, updatePreferences]);
+
   // Keyboard shortcuts on Web for fast testing (Left = Trash, Right = Keep, Z/Backspace = Undo)
   useEffect(() => {
     if (Platform.OS !== 'web') {
@@ -173,6 +188,7 @@ export default function HomeSwipeScreen() {
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (
+        showTutorial ||
         sortSheetVisible ||
         detailsVisible ||
         Boolean(panoramaAsset) ||
@@ -193,7 +209,7 @@ export default function HomeSwipeScreen() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [sortSheetVisible, detailsVisible, panoramaAsset, fullscreenVideo, handleUndo]);
+  }, [showTutorial, sortSheetVisible, detailsVisible, panoramaAsset, fullscreenVideo, handleUndo]);
 
   const filterCounts = useMemo(() => {
     const counts = {
@@ -309,6 +325,36 @@ export default function HomeSwipeScreen() {
           </Animated.View>
 
           <Pressable
+            style={[
+              styles.iconButton,
+              duplicateGroups.length > 0 && styles.duplicatesIconBtnActive,
+            ]}
+            onPress={() => {
+              triggerHaptic('selection', preferences.hapticsEnabled);
+              router.push('/duplicates');
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={
+              duplicateGroups.length > 0
+                ? `Review ${duplicateGroups.length} duplicate photo sets`
+                : 'Open duplicate photos finder'
+            }
+          >
+            <Ionicons
+              name="copy-outline"
+              size={18}
+              color={duplicateGroups.length > 0 ? '#C7D2FE' : COLORS.textPrimary}
+            />
+            {duplicateGroups.length > 0 && (
+              <View style={styles.duplicatesBadge}>
+                <Text style={styles.duplicatesBadgeText}>
+                  {duplicateGroups.length > 99 ? '99+' : duplicateGroups.length}
+                </Text>
+              </View>
+            )}
+          </Pressable>
+
+          <Pressable
             style={styles.iconButton}
             onPress={() => {
               triggerHaptic('selection', preferences.hapticsEnabled);
@@ -389,7 +435,7 @@ export default function HomeSwipeScreen() {
             thumbnailUris={thumbnailUris}
             autoPlayVideos={preferences.autoPlayVideos}
             videosMutedByDefault={preferences.videosMutedByDefault}
-            isVideoFullscreenOpen={Boolean(fullscreenVideo)}
+            isVideoFullscreenOpen={Boolean(fullscreenVideo) || showTutorial}
             videoResumeState={videoResumeState}
             onSwipeLeft={handleSwipeLeft}
             onSwipeRight={handleSwipeRight}
@@ -616,6 +662,8 @@ export default function HomeSwipeScreen() {
         onKeep={handleSwipeRight}
         onRequestFallbackUri={requestFallbackVideoUri}
       />
+
+      <FeatureTutorialModal visible={showTutorial} onFinish={handleFinishTutorial} />
     </SafeAreaView>
   );
 }
@@ -723,6 +771,31 @@ const styles = StyleSheet.create({
     borderColor: COLORS.border,
     justifyContent: 'center',
     alignItems: 'center',
+    position: 'relative',
+  },
+  duplicatesIconBtnActive: {
+    backgroundColor: 'rgba(99, 102, 241, 0.2)',
+    borderColor: 'rgba(129, 140, 248, 0.5)',
+  },
+  duplicatesBadge: {
+    position: 'absolute',
+    top: -4,
+    right: -4,
+    minWidth: 18,
+    height: 18,
+    paddingHorizontal: 4,
+    borderRadius: 9,
+    backgroundColor: COLORS.accent,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 1.5,
+    borderColor: COLORS.background,
+  },
+  duplicatesBadgeText: {
+    color: COLORS.white,
+    fontSize: 9.5,
+    fontWeight: '900',
+    fontVariant: ['tabular-nums'],
   },
   statsStrip: {
     flexDirection: 'row',
