@@ -310,7 +310,7 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
     };
 
     const scheduleAfterPaint = () => {
-      timerId = setTimeout(runRebuild, 32);
+      timerId = setTimeout(runRebuild, 0);
     };
 
     if (typeof requestAnimationFrame === 'function') {

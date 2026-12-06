@@ -54,15 +54,6 @@ export function SortFilterSheet({
             </Pressable>
           </View>
 
-          {isRebuildingDeck && (
-            <View style={styles.rebuildingBanner}>
-              <ActivityIndicator size="small" color={COLORS.keep} />
-              <Text style={styles.rebuildingBannerText}>
-                {rebuildingLabel ?? 'Updating library order…'}
-              </Text>
-            </View>
-          )}
-
           <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
             <Text style={styles.sectionLabel}>SORT ORDER</Text>
 
@@ -366,23 +357,6 @@ const styles = StyleSheet.create({
   doneButtonText: {
     color: COLORS.background,
     fontSize: 15,
-    fontWeight: '700',
-  },
-  rebuildingBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginBottom: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: RADIUS.md,
-    backgroundColor: 'rgba(16, 185, 129, 0.12)',
-    borderWidth: 1,
-    borderColor: 'rgba(16, 185, 129, 0.35)',
-  },
-  rebuildingBannerText: {
-    color: '#A7F3D0',
-    fontSize: 13,
     fontWeight: '700',
   },
 });

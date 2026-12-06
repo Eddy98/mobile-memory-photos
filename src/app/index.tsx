@@ -380,19 +380,6 @@ export default function HomeSwipeScreen() {
                 : 'Reading sizes and iCloud status without using extra space'}
             </Text>
           </View>
-        ) : isRebuildingDeck ? (
-          <View style={styles.emptyCard}>
-            <ActivityIndicator size="large" color={COLORS.keep} />
-            <Text style={styles.emptyTitle}>
-              {preferences.sortMode === 'shuffle'
-                ? 'Shuffling Your Library…'
-                : 'Updating Deck…'}
-            </Text>
-            <Text style={styles.emptySubtitle}>
-              {rebuildingLabel ??
-                `Preparing ${allAssets.length.toLocaleString()} photos & videos`}
-            </Text>
-          </View>
         ) : visibleCards.length > 0 ? (
           <SwipeCardDeck
             ref={deckRef}
