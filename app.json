@@ -15,7 +15,9 @@
         "NSPhotoLibraryUsageDescription": "SwipeClean needs access to your photo library to display your photos and videos, calculate exact file sizes, download iCloud previews, and delete the items you confirm at the end of a session.",
         "NSPhotoLibraryAddUsageDescription": "SwipeClean accesses your photo library to manage and clean up items you confirm for deletion.",
         "ITSAppUsesNonExemptEncryption": false,
-        "LSApplicationQueriesSchemes": ["photos-redirect"]
+        "LSApplicationQueriesSchemes": [
+          "photos-redirect"
+        ]
       },
       "privacyManifests": {
         "NSPrivacyTracking": false,
@@ -81,7 +83,8 @@
         }
       ],
       "expo-image",
-      "expo-font"
+      "expo-font",
+      "expo-sharing"
     ],
     "experiments": {
       "typedRoutes": true

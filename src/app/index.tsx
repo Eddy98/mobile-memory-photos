@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -19,7 +19,7 @@ import Animated, {
 import { useCleaner } from '../context/CleanerContext';
 import { COLORS, RADIUS, SPACING } from '../theme/colors';
 import { formatBytes } from '../utils/format';
-import { getSortOptionMeta } from '../utils/sorting';
+import { getSortOptionMeta, matchesMediaFilter } from '../utils/sorting';
 import { triggerHaptic } from '../utils/haptics';
 import { MediaAsset } from '../types/media';
 import { SwipeCardDeck, SwipeCardDeckRef } from '../components/SwipeCardDeck';
@@ -130,6 +130,25 @@ export default function HomeSwipeScreen() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [sortSheetVisible, detailsVisible, panoramaAsset, handleUndo]);
+
+  const filterCounts = useMemo(() => {
+    const counts = {
+      all: allAssets.length,
+      photos: 0,
+      videos: 0,
+      panoramas: 0,
+      screenshots: 0,
+      icloud: 0,
+    };
+    for (const item of allAssets) {
+      if (matchesMediaFilter(item, 'photos')) counts.photos += 1;
+      if (matchesMediaFilter(item, 'videos')) counts.videos += 1;
+      if (matchesMediaFilter(item, 'panoramas')) counts.panoramas += 1;
+      if (matchesMediaFilter(item, 'screenshots')) counts.screenshots += 1;
+      if (matchesMediaFilter(item, 'icloud')) counts.icloud += 1;
+    }
+    return counts;
+  }, [allAssets]);
 
   if (isHydrating) {
     return (
@@ -466,6 +485,7 @@ export default function HomeSwipeScreen() {
         visible={sortSheetVisible}
         sortMode={preferences.sortMode}
         mediaFilter={preferences.mediaFilter}
+        filterCounts={filterCounts}
         onClose={() => setSortSheetVisible(false)}
         onSelectSort={(mode) => {
           triggerHaptic('selection', preferences.hapticsEnabled);

@@ -230,19 +230,72 @@ export async function fetchAllLibraryAssets(
   }
 
   if (backend === 'expo-media-library') {
-    // SDK 58 Query API fallback (used in Expo Go / Android)
-    const metadataList = await new MediaLibrary.Query()
-      .within(MediaLibrary.AssetField.MEDIA_TYPE, [
-        MediaLibrary.MediaType.IMAGE,
-        MediaLibrary.MediaType.VIDEO,
-      ])
-      .limit(2000)
-      .exeForMetadata();
+    // Query photos and videos explicitly in separate sorted queries with NO 2,000-item cap
+    // so large iPhone photo libraries never crowd out videos!
+    const newestFirst: MediaLibrary.SortDescriptor = {
+      key: MediaLibrary.AssetField.CREATION_TIME,
+      ascending: false,
+    };
 
-    onProgress?.(metadataList.length, metadataList.length);
+    const [photoResult, videoResult] = await Promise.allSettled([
+      new MediaLibrary.Query()
+        .eq(MediaLibrary.AssetField.MEDIA_TYPE, MediaLibrary.MediaType.IMAGE)
+        .orderBy(newestFirst)
+        .exeForMetadata(),
+      new MediaLibrary.Query()
+        .eq(MediaLibrary.AssetField.MEDIA_TYPE, MediaLibrary.MediaType.VIDEO)
+        .orderBy(newestFirst)
+        .exeForMetadata(),
+    ]);
 
-    return metadataList.map((item) => {
-      const isVideo = item.mediaType === MediaLibrary.MediaType.VIDEO;
+    const photoList = photoResult.status === 'fulfilled' ? photoResult.value : [];
+    let videoList = videoResult.status === 'fulfilled' ? videoResult.value : [];
+
+    // Failsafe: if the MEDIA_TYPE == VIDEO query returned empty, also try duration > 0
+    if (videoList.length === 0) {
+      try {
+        videoList = await new MediaLibrary.Query()
+          .gt(MediaLibrary.AssetField.DURATION, 0)
+          .orderBy(newestFirst)
+          .exeForMetadata();
+      } catch {
+        // Non-fatal fallback
+      }
+    }
+
+    // Final failsafe if both typed queries returned empty: unfiltered metadata query
+    let combinedEntries: { item: MediaLibrary.AssetMetadata; forcedKind?: 'photo' | 'video' }[] =
+      [];
+
+    if (photoList.length > 0 || videoList.length > 0) {
+      const seenIds = new Set<string>();
+      for (const item of videoList) {
+        if (!seenIds.has(item.id)) {
+          seenIds.add(item.id);
+          combinedEntries.push({ item, forcedKind: 'video' });
+        }
+      }
+      for (const item of photoList) {
+        if (!seenIds.has(item.id)) {
+          seenIds.add(item.id);
+          combinedEntries.push({ item, forcedKind: 'photo' });
+        }
+      }
+    } else {
+      const fallbackAll = await new MediaLibrary.Query()
+        .orderBy(newestFirst)
+        .exeForMetadata();
+      combinedEntries = fallbackAll.map((item) => ({ item }));
+    }
+
+    onProgress?.(combinedEntries.length, combinedEntries.length);
+
+    const mapped: MediaAsset[] = combinedEntries.map(({ item, forcedKind }) => {
+      const rawType = String(item.mediaType ?? '').toLowerCase();
+      const isVideo =
+        forcedKind === 'video' ||
+        rawType === 'video' ||
+        (forcedKind !== 'photo' && (item.duration ?? 0) > 0);
       const width = item.width ?? 0;
       const height = item.height ?? 0;
       const duration = isVideo ? normalizeMediaLibraryDurationSeconds(item.duration) : 0;
@@ -268,6 +321,8 @@ export async function fetchAllLibraryAssets(
         isFavorite: item.isFavorite ?? false,
       };
     });
+
+    return mapped.sort((a, b) => b.creationTime - a.creationTime);
   }
 
   return [];

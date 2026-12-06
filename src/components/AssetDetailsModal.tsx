@@ -13,7 +13,7 @@ import { isPanoramaAsset } from '../utils/mediaHelpers';
 import {
   getPhotosSearchTerm,
   openInPhotosApp,
-  previewOrShareLocalMedia,
+  shareLocalMediaFile,
 } from '../utils/photosApp';
 
 interface AssetDetailsModalProps {
@@ -90,12 +90,16 @@ export function AssetDetailsModal({
     });
   }
 
-  const handleQuickLookPreview = async () => {
+  const handleShareMedia = async () => {
     setFeedback(null);
     setBusyAction('preview');
     try {
       const localUri = onResolveLocalUri ? await onResolveLocalUri(asset) : null;
-      const result = await previewOrShareLocalMedia(localUri ?? '', asset.filename);
+      const result = await shareLocalMediaFile(
+        localUri ?? '',
+        asset.filename,
+        asset.mediaType
+      );
       if (!result.opened && result.message) {
         setFeedback(result.message);
       }
@@ -171,17 +175,17 @@ export function AssetDetailsModal({
           <View style={styles.quickActionsRow}>
             <Pressable
               style={styles.quickActionBtn}
-              onPress={() => void handleQuickLookPreview()}
+              onPress={() => void handleShareMedia()}
               disabled={busyAction !== null}
               accessibilityRole="button"
-              accessibilityLabel="Inspect fullscreen or share this item"
+              accessibilityLabel={`Share ${asset.filename}`}
             >
               {busyAction === 'preview' ? (
                 <ActivityIndicator size="small" color={COLORS.white} />
               ) : (
                 <Ionicons name="share-outline" size={17} color={COLORS.cloud} />
               )}
-              <Text style={styles.quickActionText}>Inspect / Share</Text>
+              <Text style={styles.quickActionText}>Share</Text>
             </Pressable>
 
             {onToggleFavorite && (

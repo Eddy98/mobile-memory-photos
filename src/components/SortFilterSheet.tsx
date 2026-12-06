@@ -15,6 +15,7 @@ interface SortFilterSheetProps {
   visible: boolean;
   sortMode: SortMode;
   mediaFilter: MediaFilter;
+  filterCounts?: Partial<Record<MediaFilter, number>>;
   onClose: () => void;
   onSelectSort: (mode: SortMode) => void;
   onSelectFilter: (filter: MediaFilter) => void;
@@ -25,6 +26,7 @@ export function SortFilterSheet({
   visible,
   sortMode,
   mediaFilter,
+  filterCounts,
   onClose,
   onSelectSort,
   onSelectFilter,
@@ -104,6 +106,7 @@ export function SortFilterSheet({
             <View style={styles.filterChipsWrap}>
               {FILTER_OPTIONS.map((opt) => {
                 const active = opt.id === mediaFilter;
+                const count = filterCounts?.[opt.id];
                 return (
                   <Pressable
                     key={opt.id}
@@ -117,6 +120,7 @@ export function SortFilterSheet({
                     />
                     <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
                       {opt.label}
+                      {typeof count === 'number' ? ` (${count.toLocaleString()})` : ''}
                     </Text>
                   </Pressable>
                 );
