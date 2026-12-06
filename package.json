@@ -42,6 +42,7 @@
   },
   "scripts": {
     "start": "expo start",
+    "start:go:fast": "expo start --go --tunnel --no-dev --minify",
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",

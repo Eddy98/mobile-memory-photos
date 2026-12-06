@@ -23,7 +23,7 @@ export default function SettingsScreen() {
     isDemoMode,
     permissionStatus,
     allAssets,
-    reviewedIds,
+    reviewedCount,
     pendingDeletes,
     pendingFreedBytes,
     lifetimeFreedBytes,
@@ -54,7 +54,7 @@ export default function SettingsScreen() {
 
     Alert.alert(
       'Reset Review History?',
-      `This will clear the "already seen" status on ${reviewedIds.size} kept items so they appear again in sorted modes.`,
+      `This will clear the "already seen" status on ${reviewedCount} kept items so they appear again in sorted modes.`,
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Reset History', style: 'destructive', onPress: doReset },
@@ -104,7 +104,7 @@ export default function SettingsScreen() {
           <View style={styles.statsGrid}>
             <StatPill label="Deleted" value={lifetimeDeletedCount.toLocaleString()} />
             <StatPill label="In Bin" value={pendingDeletes.length.toLocaleString()} />
-            <StatPill label="Reviewed" value={reviewedIds.size.toLocaleString()} />
+            <StatPill label="Reviewed" value={reviewedCount.toLocaleString()} />
             <StatPill label="Library" value={allAssets.length.toLocaleString()} />
           </View>
         </View>
@@ -179,7 +179,7 @@ export default function SettingsScreen() {
           <ActionRow
             icon="time-outline"
             title="Reset Already-Reviewed History"
-            subtitle={`Allow ${reviewedIds.size} previously kept items back into sorted decks`}
+            subtitle={`Allow ${reviewedCount} previously kept items back into sorted decks`}
             danger
             onPress={handleResetReviewed}
             isLast={Platform.OS === 'web'}

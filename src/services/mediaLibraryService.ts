@@ -305,12 +305,21 @@ export async function fetchAllLibraryAssets(
         ? normalizeTimestampMs(item.modificationTime)
         : creationMs;
 
+      const isIosPhAsset = Platform.OS === 'ios' && item.id.startsWith('ph://');
+      const subtypes = normalizeSubtypes(item.mediaSubtypes as string[] | undefined);
+      const canUseDirectPhVideo =
+        isIosPhAsset && isVideo && !subtypes.includes('slomo');
+
       return {
         id: item.id,
-        uri: '',
+        // Pre-populate direct `ph://` URIs on iOS so expo-image / expo-video render immediately
+        // on frame 0 without triggering per-swipe setState cascades or slow Asset.getUri() calls.
+        uri: isIosPhAsset && !isVideo ? item.id : '',
+        thumbnailUri: isIosPhAsset ? item.id : undefined,
+        videoUri: canUseDirectPhVideo ? item.id : undefined,
         filename: item.filename ?? `MEDIA_${item.id.slice(-6)}`,
         mediaType: isVideo ? 'video' : 'photo',
-        subtypes: normalizeSubtypes(item.mediaSubtypes as string[] | undefined),
+        subtypes,
         width,
         height,
         creationTime: creationMs,
@@ -429,10 +438,14 @@ export async function resolveAssetForViewing(
 }
 
 /**
- * Pre-warms expo-image's memory & disk cache for upcoming cards so swiping feels instantaneous.
+ * Pre-warms expo-image's memory & disk cache for upcoming cards.
+ * IMPORTANT: Never pass `ph://` URIs into `Image.prefetch` — without a view `containerSize`,
+ * expo-image's `PhotoLibraryAssetLoader` falls back to `PHImageManagerMaximumSize` (48MP!)
+ * which causes massive RAM/CPU spikes. Pre-mounted deck cards decode screen-sized `ph://`
+ * images automatically via `idealSize`.
  */
 export function prefetchImagesIntoMemory(uris: string[]): void {
-  const valid = uris.filter(Boolean);
+  const valid = uris.filter((uri) => Boolean(uri) && !uri.startsWith('ph://'));
   if (valid.length === 0) {
     return;
   }

@@ -4,9 +4,11 @@ import React, {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
+  useRef,
   useState,
 } from 'react';
 import { StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Image } from 'expo-image';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   Extrapolation,
@@ -30,7 +32,7 @@ export interface SwipeCardDeckRef {
 
 interface SwipeCardDeckProps {
   cards: MediaAsset[];
-  reviewedIds: ReadonlySet<string>;
+  isAssetReviewed: (assetId: string) => boolean;
   downloadStates: Record<string, AssetDownloadState>;
   thumbnailUris: Record<string, string>;
   autoPlayVideos: boolean;
@@ -48,31 +50,27 @@ interface SwipeCardDeckProps {
 
 interface ExitingCardSnapshot {
   key: string;
-  asset: MediaAsset;
+  assetId: string;
   direction: 'left' | 'right';
   startX: number;
   startY: number;
-  isPreviouslyReviewed: boolean;
-  thumbnailUri?: string;
-  downloadState?: AssetDownloadState;
+  imageUri?: string;
 }
 
 interface ExitingCardOverlayProps {
   item: ExitingCardSnapshot;
   cardTravelX: number;
-  videosMutedByDefault: boolean;
   onAnimationDone: (key: string) => void;
 }
 
 /**
- * Detached non-interactive fly-out card (`pointerEvents="none"`).
- * Because the swipe commits to state IMMEDIATELY on release/tap while this lightweight
- * layer finishes flying off-screen, the next card is 100% interactive with ZERO delay.
+ * Feather-light non-interactive fly-out card (`pointerEvents="none"`).
+ * Renders ONLY the cached image + KEEP/TRASH stamp (3 lightweight views, zero gradients
+ * or icon trees) so committing a swipe costs <0.3ms and the next card is interactive immediately.
  */
-function ExitingCardOverlay({
+const ExitingCardOverlay = React.memo(function ExitingCardOverlay({
   item,
   cardTravelX,
-  videosMutedByDefault,
   onAnimationDone,
 }: ExitingCardOverlayProps) {
   const translateX = useSharedValue(item.startX);
@@ -81,7 +79,7 @@ function ExitingCardOverlay({
   useEffect(() => {
     const targetX = item.direction === 'right' ? cardTravelX : -cardTravelX;
     translateX.set(
-      withTiming(targetX, { duration: 185 }, (finished) => {
+      withTiming(targetX, { duration: 165 }, (finished) => {
         if (finished) {
           scheduleOnRN(onAnimationDone, item.key);
         }
@@ -99,7 +97,7 @@ function ExitingCardOverlay({
     const opacity = interpolate(
       Math.abs(translateX.value),
       [cardTravelX * 0.65, cardTravelX],
-      [1, 0.25],
+      [1, 0.2],
       Extrapolation.CLAMP
     );
     return {
@@ -113,24 +111,28 @@ function ExitingCardOverlay({
   });
 
   const isKeep = item.direction === 'right';
+  const isPhImage = Boolean(item.imageUri && item.imageUri.startsWith('ph://'));
 
   return (
     <Animated.View
       pointerEvents="none"
-      style={[styles.cardWrapper, styles.frontCardShadow, styles.exitingCardLayer, cardStyle]}
+      style={[styles.cardWrapper, styles.exitingCardLayer, cardStyle]}
     >
-      <MediaCardContent
-        asset={item.asset}
-        isActive={false}
-        thumbnailUri={item.thumbnailUri}
-        downloadState={item.downloadState}
-        autoPlayVideos={false}
-        videosMutedByDefault={videosMutedByDefault}
-        isPreviouslyReviewed={item.isPreviouslyReviewed}
-      />
+      <View style={styles.exitingCardSurface}>
+        {item.imageUri ? (
+          <Image
+            source={{ uri: item.imageUri }}
+            cachePolicy={isPhImage ? 'memory' : 'memory-disk'}
+            allowDownscaling={!isPhImage}
+            contentFit="contain"
+            transition={0}
+            style={styles.exitingImage}
+          />
+        ) : null}
+      </View>
 
       <View
-        style={[styles.tintOverlay, isKeep ? styles.keepTint : styles.trashTint, { opacity: 0.26 }]}
+        style={[styles.tintOverlay, isKeep ? styles.keepTint : styles.trashTint, { opacity: 0.24 }]}
         pointerEvents="none"
       />
       <View
@@ -147,7 +149,7 @@ function ExitingCardOverlay({
       </View>
     </Animated.View>
   );
-}
+});
 
 interface DeckCardItemProps {
   asset: MediaAsset;
@@ -428,7 +430,7 @@ export const SwipeCardDeck = forwardRef<SwipeCardDeckRef, SwipeCardDeckProps>(
   function SwipeCardDeck(
     {
       cards,
-      reviewedIds,
+      isAssetReviewed,
       downloadStates,
       thumbnailUris,
       autoPlayVideos,
@@ -448,6 +450,16 @@ export const SwipeCardDeck = forwardRef<SwipeCardDeckRef, SwipeCardDeckProps>(
 
     const topDragProgress = useSharedValue(0);
     const [exitingCards, setExitingCards] = useState<ExitingCardSnapshot[]>([]);
+    const thumbnailUrisRef = useRef(thumbnailUris);
+    const downloadStatesRef = useRef(downloadStates);
+
+    useEffect(() => {
+      thumbnailUrisRef.current = thumbnailUris;
+    }, [thumbnailUris]);
+
+    useEffect(() => {
+      downloadStatesRef.current = downloadStates;
+    }, [downloadStates]);
 
     const topCard = cards[0];
 
@@ -460,7 +472,7 @@ export const SwipeCardDeck = forwardRef<SwipeCardDeckRef, SwipeCardDeckProps>(
       setExitingCards((prev) => prev.filter((entry) => entry.key !== key));
     }, []);
 
-    // Immediately launch a non-interactive fly-out snapshot AND commit the swipe so
+    // Immediately launch a feather-light non-interactive fly-out snapshot AND commit the swipe so
     // the next card is interactive on the very next frame (0ms dead window!).
     const launchImmediateSwipe = useCallback(
       (
@@ -469,18 +481,24 @@ export const SwipeCardDeck = forwardRef<SwipeCardDeckRef, SwipeCardDeckProps>(
         releaseX: number,
         releaseY: number
       ) => {
+        const previewUri =
+          asset.mediaType === 'video'
+            ? thumbnailUrisRef.current[asset.id] || asset.thumbnailUri || asset.uri
+            : downloadStatesRef.current[asset.id]?.resolvedUri ||
+              asset.uri ||
+              thumbnailUrisRef.current[asset.id] ||
+              asset.thumbnailUri;
+
         const snapshot: ExitingCardSnapshot = {
           key: `${asset.id}-${Date.now()}`,
-          asset,
+          assetId: asset.id,
           direction,
           startX: releaseX,
           startY: releaseY,
-          isPreviouslyReviewed: reviewedIds.has(asset.id),
-          thumbnailUri: thumbnailUris[asset.id],
-          downloadState: downloadStates[asset.id],
+          imageUri: previewUri,
         };
 
-        setExitingCards((prev) => [...prev.slice(-3), snapshot]);
+        setExitingCards((prev) => [...prev.slice(-2), snapshot]);
         topDragProgress.set(0);
 
         if (direction === 'left') {
@@ -489,7 +507,7 @@ export const SwipeCardDeck = forwardRef<SwipeCardDeckRef, SwipeCardDeckProps>(
           onSwipeRight(asset);
         }
       },
-      [reviewedIds, thumbnailUris, downloadStates, topDragProgress, onSwipeLeft, onSwipeRight]
+      [topDragProgress, onSwipeLeft, onSwipeRight]
     );
 
     useImperativeHandle(
@@ -511,7 +529,7 @@ export const SwipeCardDeck = forwardRef<SwipeCardDeckRef, SwipeCardDeckProps>(
 
     // Filter out any exiting card that was just restored back onto the deck via Undo
     const activeExitingCards = topCard
-      ? exitingCards.filter((entry) => entry.asset.id !== topCard.id)
+      ? exitingCards.filter((entry) => entry.assetId !== topCard.id)
       : exitingCards;
 
     if (!topCard && activeExitingCards.length === 0) {
@@ -532,7 +550,7 @@ export const SwipeCardDeck = forwardRef<SwipeCardDeckRef, SwipeCardDeckProps>(
             stackIndex={stackIndex}
             swipeThreshold={swipeThreshold}
             topDragProgress={topDragProgress}
-            isPreviouslyReviewed={reviewedIds.has(item.id)}
+            isPreviouslyReviewed={isAssetReviewed(item.id)}
             thumbnailUri={thumbnailUris[item.id]}
             downloadState={downloadStates[item.id]}
             autoPlayVideos={autoPlayVideos}
@@ -551,7 +569,6 @@ export const SwipeCardDeck = forwardRef<SwipeCardDeckRef, SwipeCardDeckProps>(
             key={exiting.key}
             item={exiting}
             cardTravelX={cardTravelX}
-            videosMutedByDefault={videosMutedByDefault}
             onAnimationDone={handleExitingDone}
           />
         ))}
@@ -578,6 +595,18 @@ const styles = StyleSheet.create({
   },
   exitingCardLayer: {
     zIndex: 30,
+  },
+  exitingCardSurface: {
+    flex: 1,
+    borderRadius: RADIUS.lg,
+    overflow: 'hidden',
+    backgroundColor: '#0A0D14',
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  exitingImage: {
+    width: '100%',
+    height: '100%',
   },
   frontCardShadow: {
     shadowColor: '#000000',

@@ -36,12 +36,14 @@ export default function HomeSwipeScreen() {
     isIndexingLibrary,
     indexingProgress,
     allAssets,
-    deck,
+    visibleCards,
+    remainingCount,
     pendingDeletes,
     pendingFreedBytes,
     lifetimeFreedBytes,
-    reviewedIds,
-    history,
+    reviewedCount,
+    isAssetReviewed,
+    undoCount,
     canUndo,
     preferences,
     downloadStates,
@@ -108,6 +110,21 @@ export default function HomeSwipeScreen() {
     undoLastSwipe();
   }, [canUndo, preferences.hapticsEnabled, undoLastSwipe]);
 
+  const handleRetryDownload = useCallback(
+    (asset: MediaAsset) => {
+      void ensureAssetLoaded(asset, true);
+    },
+    [ensureAssetLoaded]
+  );
+
+  const handleOpenPanorama = useCallback(
+    (asset: MediaAsset) => {
+      triggerHaptic('selection', preferences.hapticsEnabled);
+      setPanoramaAsset(asset);
+    },
+    [preferences.hapticsEnabled]
+  );
+
   // Keyboard shortcuts on Web for fast testing (Left = Trash, Right = Keep, Z/Backspace = Undo)
   useEffect(() => {
     if (Platform.OS !== 'web') {
@@ -172,7 +189,7 @@ export default function HomeSwipeScreen() {
     );
   }
 
-  const currentCard = deck[0] ?? null;
+  const currentCard = visibleCards[0] ?? null;
   const sortMeta = getSortOptionMeta(preferences.sortMode);
   const totalMemoryGained = lifetimeFreedBytes + pendingFreedBytes;
   const hasFilter = preferences.mediaFilter !== 'all';
@@ -262,7 +279,7 @@ export default function HomeSwipeScreen() {
           </Text>
         </View>
         <Text style={styles.statCounterRight}>
-          {deck.length} left • {reviewedIds.size}/{allAssets.length} seen
+          {remainingCount} left • {reviewedCount}/{allAssets.length} seen
         </Text>
       </View>
 
@@ -307,22 +324,19 @@ export default function HomeSwipeScreen() {
                 : 'Reading sizes and iCloud status without using extra space'}
             </Text>
           </View>
-        ) : deck.length > 0 ? (
+        ) : visibleCards.length > 0 ? (
           <SwipeCardDeck
             ref={deckRef}
-            cards={deck}
-            reviewedIds={reviewedIds}
+            cards={visibleCards}
+            isAssetReviewed={isAssetReviewed}
             downloadStates={downloadStates}
             thumbnailUris={thumbnailUris}
             autoPlayVideos={preferences.autoPlayVideos}
             videosMutedByDefault={preferences.videosMutedByDefault}
             onSwipeLeft={handleSwipeLeft}
             onSwipeRight={handleSwipeRight}
-            onRetryDownload={(asset) => void ensureAssetLoaded(asset, true)}
-            onOpenPanorama={(asset) => {
-              triggerHaptic('selection', preferences.hapticsEnabled);
-              setPanoramaAsset(asset);
-            }}
+            onRetryDownload={handleRetryDownload}
+            onOpenPanorama={handleOpenPanorama}
             onRequestFallbackVideoUri={requestFallbackVideoUri}
             onImageLoadError={handleImageLoadError}
           />
@@ -379,7 +393,7 @@ export default function HomeSwipeScreen() {
                 </Text>
               </Pressable>
 
-              {reviewedIds.size > 0 && (
+              {reviewedCount > 0 && (
                 <Pressable
                   style={styles.emptyGhostBtn}
                   onPress={resetReviewedHistory}
@@ -407,10 +421,10 @@ export default function HomeSwipeScreen() {
             size={22}
             color={canUndo ? COLORS.undo : COLORS.textMuted}
           />
-          {history.length > 0 && (
+          {undoCount > 0 && (
             <View style={styles.undoBadge}>
               <Text style={styles.undoBadgeText}>
-                {history.length > 99 ? '99+' : history.length}
+                {undoCount > 99 ? '99+' : undoCount}
               </Text>
             </View>
           )}
@@ -466,7 +480,7 @@ export default function HomeSwipeScreen() {
       </View>
 
       {/* End-of-Session Quick Finish Bar when items are in Trash Bin */}
-      {pendingDeletes.length > 0 && deck.length > 0 && (
+      {pendingDeletes.length > 0 && remainingCount > 0 && (
         <Pressable
           style={styles.finishSessionStrip}
           onPress={() => {

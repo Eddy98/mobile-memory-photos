@@ -45,22 +45,27 @@ export const MediaCardContent = React.memo(function MediaCardContent({
 
   const imageUri = isVideo
     ? thumbnailUri || asset.thumbnailUri || asset.uri
-    : resolvedUri || thumbnailUri || asset.thumbnailUri || asset.uri;
+    : resolvedUri || asset.uri || thumbnailUri || asset.thumbnailUri;
+  const isPhImage = Boolean(imageUri && imageUri.startsWith('ph://'));
 
+  const playableVideoUri = resolvedUri || asset.videoUri;
   const canPlayVideo =
-    isVideo && isActive && downloadState?.status === 'ready' && Boolean(resolvedUri);
+    isVideo &&
+    isActive &&
+    Boolean(playableVideoUri) &&
+    downloadState?.status !== 'downloading' &&
+    downloadState?.status !== 'error';
 
   const isLargeFile = asset.fileSize >= 25_000_000; // >= 25 MB highlight
   const is4K = asset.width >= 3840 || asset.height >= 3840;
 
   return (
     <View style={styles.card}>
-      {/* Background media layer — prioritizes showing 100% of the full picture with zero cropping
-          and single-pass GPU decode (no duplicate blurred 48MP image copy!) */}
-      {canPlayVideo && resolvedUri ? (
+      {/* Background media layer — solid dark backdrop + single-pass uncropped GPU decode */}
+      {canPlayVideo && playableVideoUri ? (
         <VideoCardPlayer
           key={asset.id}
-          uri={resolvedUri}
+          uri={playableVideoUri}
           isActive={isActive}
           autoPlay={autoPlayVideos}
           defaultMuted={videosMutedByDefault}
@@ -68,26 +73,26 @@ export const MediaCardContent = React.memo(function MediaCardContent({
           onRequestFallbackUri={onRequestFallbackVideoUri}
         />
       ) : imageUri ? (
-        <LinearGradient
-          colors={['#111622', '#07090F', '#0D121D']}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={styles.fullMediaStage}
-        >
+        <View style={styles.fullMediaStage}>
           <Image
             source={{ uri: imageUri }}
             placeholder={
               thumbnailUri && thumbnailUri !== imageUri ? { uri: thumbnailUri } : undefined
             }
             recyclingKey={asset.id}
-            cachePolicy="memory-disk"
-            priority={isActive ? 'high' : 'normal'}
+            // For iOS ph:// assets:
+            // 1. cachePolicy="memory" skips re-encoding decoded UIImages to PNG/JPEG on disk.
+            // 2. allowDownscaling={false} skips synchronous main-thread UIGraphicsImageRenderer
+            //    redraws (PhotoLibraryAssetLoader already hardware-downsamples via PHImageManager).
+            cachePolicy={isPhImage ? 'memory' : 'memory-disk'}
+            allowDownscaling={!isPhImage}
+            priority={isActive ? 'high' : 'low'}
             contentFit="contain"
             transition={0}
             onError={onImageLoadError}
             style={styles.mediaImage}
           />
-        </LinearGradient>
+        </View>
       ) : (
         <View style={styles.placeholderBox}>
           <ActivityIndicator color={COLORS.textSecondary} size="large" />
@@ -252,6 +257,7 @@ const styles = StyleSheet.create({
     position: 'relative',
     justifyContent: 'center',
     alignItems: 'center',
+    backgroundColor: '#0A0D14',
   },
   mediaImage: {
     width: '100%',

@@ -18,7 +18,7 @@ import {
   SortMode,
   SwipeHistoryEntry,
 } from '../types/media';
-import { matchesMediaFilter, sortAndFilterAssets } from '../utils/sorting';
+import { buildSwipeDeck, matchesMediaFilter } from '../utils/sorting';
 import { createDemoAssets } from '../services/demoAssets';
 import {
   BatchDeleteOutcome,
@@ -50,13 +50,17 @@ export interface CleanerContextValue {
   isIndexingLibrary: boolean;
   indexingProgress: { loaded: number; total: number };
   allAssets: MediaAsset[];
-  deck: MediaAsset[];
+  /** Active top 3 cards ready to render (O(1) slice — never copies the entire library) */
+  visibleCards: MediaAsset[];
+  /** Number of remaining cards in the current filtered/sorted queue */
+  remainingCount: number;
   pendingDeletes: MediaAsset[];
   pendingFreedBytes: number;
   lifetimeFreedBytes: number;
   lifetimeDeletedCount: number;
-  reviewedIds: ReadonlySet<string>;
-  history: SwipeHistoryEntry[];
+  reviewedCount: number;
+  isAssetReviewed: (assetId: string) => boolean;
+  undoCount: number;
   canUndo: boolean;
   preferences: AppPreferences;
   downloadStates: Record<string, AssetDownloadState>;
@@ -104,14 +108,24 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
   const [indexingProgress, setIndexingProgress] = useState({ loaded: 0, total: 0 });
 
   const [allAssets, setAllAssets] = useState<MediaAsset[]>([]);
-  const [reviewedIds, setReviewedIds] = useState<Set<string>>(() => new Set());
   const [pendingDeleteIds, setPendingDeleteIds] = useState<string[]>([]);
-  const [sessionShownIds, setSessionShownIds] = useState<Set<string>>(() => new Set());
-  const [history, setHistory] = useState<SwipeHistoryEntry[]>([]);
   const [lifetimeFreedBytes, setLifetimeFreedBytes] = useState(0);
   const [lifetimeDeletedCount, setLifetimeDeletedCount] = useState(0);
   const [preferences, setPreferences] = useState<AppPreferences>(DEFAULT_PREFERENCES);
   const [shuffleSeed, setShuffleSeed] = useState<number>(() => Date.now() & 0x7fffffff);
+
+  // O(1) swipe performance: keep large ID sets and undo stack in refs so swiping NEVER
+  // clones a 5,000-item Set or re-filters a 20,000-item library array!
+  const reviewedIdsRef = useRef<Set<string>>(new Set());
+  const sessionShownIdsRef = useRef<Set<string>>(new Set());
+  const historyRef = useRef<SwipeHistoryEntry[]>([]);
+  const pendingDeleteIdsRef = useRef<string[]>([]);
+
+  const [reviewedCount, setReviewedCount] = useState(0);
+  const [undoCount, setUndoCount] = useState(0);
+  const [sessionQueue, setSessionQueue] = useState<MediaAsset[]>([]);
+  const [cursorIndex, setCursorIndex] = useState(0);
+  const [queueEpoch, setQueueEpoch] = useState(0);
 
   const [downloadStates, setDownloadStates] = useState<Record<string, AssetDownloadState>>({});
   const [thumbnailUris, setThumbnailUris] = useState<Record<string, string>>({});
@@ -123,6 +137,9 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
   const inflightMediaRef = useRef<Set<string>>(new Set());
   const downloadStatesRef = useRef<Record<string, AssetDownloadState>>({});
   const thumbnailUrisRef = useRef<Record<string, string>>({});
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestLifetimeRef = useRef({ bytes: 0, count: 0 });
+  const latestPreferencesRef = useRef<AppPreferences>(DEFAULT_PREFERENCES);
 
   useEffect(() => {
     downloadStatesRef.current = downloadStates;
@@ -131,6 +148,50 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     thumbnailUrisRef.current = thumbnailUris;
   }, [thumbnailUris]);
+
+  useEffect(() => {
+    pendingDeleteIdsRef.current = pendingDeleteIds;
+  }, [pendingDeleteIds]);
+
+  useEffect(() => {
+    latestLifetimeRef.current = { bytes: lifetimeFreedBytes, count: lifetimeDeletedCount };
+  }, [lifetimeFreedBytes, lifetimeDeletedCount]);
+
+  useEffect(() => {
+    latestPreferencesRef.current = preferences;
+  }, [preferences]);
+
+  const schedulePersist = useCallback((immediate = false) => {
+    if (!isHydratedRef.current) {
+      return;
+    }
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const flush = () => {
+      void savePersistedState({
+        reviewedIds: Array.from(reviewedIdsRef.current),
+        pendingDeleteIds: pendingDeleteIdsRef.current,
+        lifetimeFreedBytes: latestLifetimeRef.current.bytes,
+        lifetimeDeletedCount: latestLifetimeRef.current.count,
+        preferences: latestPreferencesRef.current,
+      });
+    };
+    if (immediate) {
+      flush();
+    } else {
+      saveTimerRef.current = setTimeout(flush, 900);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+      }
+    };
+  }, []);
 
   // Subscribe to real-time iOS PhotoKit iCloud download progress events
   useEffect(() => {
@@ -187,7 +248,15 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       const persisted = await loadPersistedState();
       if (cancelled) return;
 
-      setReviewedIds(new Set(persisted.reviewedIds));
+      reviewedIdsRef.current = new Set(persisted.reviewedIds);
+      pendingDeleteIdsRef.current = persisted.pendingDeleteIds;
+      latestLifetimeRef.current = {
+        bytes: persisted.lifetimeFreedBytes,
+        count: persisted.lifetimeDeletedCount,
+      };
+      latestPreferencesRef.current = persisted.preferences;
+
+      setReviewedCount(reviewedIdsRef.current.size);
       setPendingDeleteIds(persisted.pendingDeleteIds);
       setLifetimeFreedBytes(persisted.lifetimeFreedBytes);
       setLifetimeDeletedCount(persisted.lifetimeDeletedCount);
@@ -209,24 +278,24 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
     };
   }, [initialBackend, loadAssetsForBackend]);
 
-  // Debounce persistence slightly so rapid swipes never stall the JS thread with JSON serialization
+  // Rebuild `sessionQueue` ONLY when library, sort mode, filter, shuffle seed, or explicit
+  // queueEpoch changes (NEVER on normal swipes or Undo!).
   useEffect(() => {
-    if (!isHydratedRef.current) {
-      return;
-    }
+    const nextQueue = buildSwipeDeck({
+      allAssets,
+      sortMode: preferences.sortMode,
+      mediaFilter: preferences.mediaFilter,
+      reviewedIds: reviewedIdsRef.current,
+      pendingDeleteIds: new Set(pendingDeleteIdsRef.current),
+      sessionShownIds: sessionShownIdsRef.current,
+      shuffleSeed,
+    });
     const timer = setTimeout(() => {
-      void savePersistedState({
-        reviewedIds: Array.from(reviewedIds),
-        pendingDeleteIds,
-        lifetimeFreedBytes,
-        lifetimeDeletedCount,
-        preferences,
-      });
-    }, 350);
+      setSessionQueue(nextQueue);
+      setCursorIndex(0);
+    }, 0);
     return () => clearTimeout(timer);
-  }, [reviewedIds, pendingDeleteIds, lifetimeFreedBytes, lifetimeDeletedCount, preferences]);
-
-  const pendingDeleteSet = useMemo(() => new Set(pendingDeleteIds), [pendingDeleteIds]);
+  }, [allAssets, preferences.sortMode, preferences.mediaFilter, shuffleSeed, queueEpoch]);
 
   const assetById = useMemo(() => {
     const map = new Map<string, MediaAsset>();
@@ -252,39 +321,27 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
     [pendingDeletes]
   );
 
-  // Pre-sort once whenever library, sort mode, filter, or shuffle seed changes (NOT on every swipe!)
-  const sortedBaseAssets = useMemo(
-    () =>
-      sortAndFilterAssets(
-        allAssets,
-        preferences.sortMode,
-        preferences.mediaFilter,
-        shuffleSeed
-      ),
-    [allAssets, preferences.sortMode, preferences.mediaFilter, shuffleSeed]
+  // O(1) top-3 visible slice — never iterates the full library on swipe!
+  const visibleCards = useMemo(
+    () => sessionQueue.slice(cursorIndex, cursorIndex + 3),
+    [sessionQueue, cursorIndex]
   );
 
-  // Fast O(N) filter per swipe — eliminates shuffle re-hashing & re-sorting jank
-  const deck = useMemo(
-    () =>
-      sortedBaseAssets.filter((asset) => {
-        if (pendingDeleteSet.has(asset.id)) {
-          return false;
-        }
-        if (sessionShownIds.has(asset.id)) {
-          return false;
-        }
-        if (preferences.sortMode !== 'shuffle' && reviewedIds.has(asset.id)) {
-          return false;
-        }
-        return true;
-      }),
-    [sortedBaseAssets, pendingDeleteSet, sessionShownIds, preferences.sortMode, reviewedIds]
-  );
+  const remainingCount = Math.max(0, sessionQueue.length - cursorIndex);
+
+  const isAssetReviewed = useCallback((assetId: string) => {
+    return reviewedIdsRef.current.has(assetId);
+  }, []);
 
   const ensureThumbnailLoaded = useCallback(
     async (asset: MediaAsset) => {
-      if (thumbnailUrisRef.current[asset.id] || inflightThumbnailsRef.current.has(asset.id)) {
+      // Fast path: assets that already have a direct thumbnailUri (e.g. iOS `ph://` or demo)
+      // need ZERO async bridge call and ZERO setState re-render!
+      if (
+        asset.thumbnailUri ||
+        thumbnailUrisRef.current[asset.id] ||
+        inflightThumbnailsRef.current.has(asset.id)
+      ) {
         return;
       }
       inflightThumbnailsRef.current.add(asset.id);
@@ -302,6 +359,17 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
 
   const ensureAssetLoaded = useCallback(
     async (asset: MediaAsset, forceNetwork = false) => {
+      // Fast path: direct iOS `ph://` photo or video in Expo Go (and local demo photos)
+      // already have their display/playback URI directly on `asset` — skip setState storm!
+      const hasDirectUri =
+        asset.mediaType === 'photo'
+          ? Boolean(asset.uri) && !asset.isInCloud
+          : Boolean(asset.videoUri) && !asset.isInCloud;
+
+      if (!forceNetwork && hasDirectUri) {
+        return;
+      }
+
       const existing = downloadStatesRef.current[asset.id];
       if (
         !forceNetwork &&
@@ -312,7 +380,6 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
 
       inflightMediaRef.current.add(asset.id);
 
-      // Immediately make sure thumbnail is available while full-res / iCloud media loads
       void ensureThumbnailLoaded(asset);
 
       setDownloadStates((prev) => ({
@@ -325,7 +392,7 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       }));
 
       try {
-        const allowNetwork = forceNetwork || preferences.downloadICloudOnCellular;
+        const allowNetwork = forceNetwork || latestPreferencesRef.current.downloadICloudOnCellular;
         const resolved = await resolveAssetForViewing(
           backend,
           asset,
@@ -375,7 +442,7 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
         inflightMediaRef.current.delete(asset.id);
       }
     },
-    [backend, ensureThumbnailLoaded, preferences.downloadICloudOnCellular]
+    [backend, ensureThumbnailLoaded]
   );
 
   const requestFallbackVideoUri = useCallback(
@@ -420,6 +487,11 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
             item.id === asset.id ? { ...item, isFavorite: nextFav } : item
           )
         );
+        setSessionQueue((prev) =>
+          prev.map((item) =>
+            item.id === asset.id ? { ...item, isFavorite: nextFav } : item
+          )
+        );
       }
       return ok;
     },
@@ -428,8 +500,6 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
 
   const handleImageLoadError = useCallback(
     (asset: MediaAsset) => {
-      // If a direct `ph://` image URI ever fails in expo-image on an exotic asset,
-      // transparently resolve its local file URI via Asset.getUri() and update state.
       const currentUri = downloadStatesRef.current[asset.id]?.resolvedUri;
       if (currentUri && currentUri.startsWith('file://')) {
         return;
@@ -450,48 +520,40 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
     [backend]
   );
 
-  // Automatically load the front 3 cards & aggressively prefetch the next 10 thumbnails into memory
+  // Only trigger async loading for assets that actually need it (native-ios, iCloud, Slo-Mo, web)
   useEffect(() => {
-    if (deck.length === 0) {
+    if (visibleCards.length === 0) {
       return;
     }
     let cancelled = false;
-    const front = deck[0];
-    const preloadWindow = deck.slice(1, 3);
-    const upcomingThumbWindow = deck.slice(1, 11);
+    const front = visibleCards[0];
+    const nextPhoto = visibleCards[1];
 
     const timer = setTimeout(() => {
       if (cancelled) return;
       void ensureAssetLoaded(front);
-
-      // Pre-resolve the next 2 photos so they are already `ready` before the user swipes
-      for (const item of preloadWindow) {
-        if (item.mediaType === 'photo') {
-          void ensureAssetLoaded(item);
-        } else {
-          void ensureThumbnailLoaded(item);
-        }
+      if (nextPhoto && nextPhoto.mediaType === 'photo') {
+        void ensureAssetLoaded(nextPhoto);
       }
 
-      const prefetchUris: string[] = [];
-      for (const item of upcomingThumbWindow) {
+      // Prefetch only non-ph:// web/cached thumbnails (never `ph://`, which triggers 48MP decode!)
+      const upcoming = sessionQueue.slice(cursorIndex + 1, cursorIndex + 7);
+      const nonPhUris: string[] = [];
+      for (const item of upcoming) {
         void ensureThumbnailLoaded(item);
-        const existingThumb = thumbnailUrisRef.current[item.id];
-        if (existingThumb) {
-          prefetchUris.push(existingThumb);
-        } else if (backend === 'expo-media-library' && item.id.startsWith('ph://')) {
-          prefetchUris.push(item.id);
-        } else if (item.thumbnailUri || item.uri) {
-          prefetchUris.push(item.thumbnailUri || item.uri);
+        const candidate = thumbnailUrisRef.current[item.id] || item.thumbnailUri || item.uri;
+        if (candidate && !candidate.startsWith('ph://')) {
+          nonPhUris.push(candidate);
         }
       }
-
-      prefetchImagesIntoMemory(prefetchUris);
+      if (nonPhUris.length > 0) {
+        prefetchImagesIntoMemory(nonPhUris);
+      }
 
       if (backend === 'native-ios') {
         void prefetchUpcomingThumbnails(
           backend,
-          upcomingThumbWindow.map((item) => item.id)
+          upcoming.map((item) => item.id)
         );
       }
     }, 0);
@@ -500,7 +562,7 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [deck, backend, ensureAssetLoaded, ensureThumbnailLoaded]);
+  }, [visibleCards, sessionQueue, cursorIndex, backend, ensureAssetLoaded, ensureThumbnailLoaded]);
 
   const requestPermission = useCallback(async () => {
     const status = await requestLibraryPermission(backend);
@@ -512,7 +574,6 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
 
   const openLimitedPicker = useCallback(async () => {
     await openLimitedAccessPicker(backend);
-    // Reload after the user picks additional photos
     setTimeout(() => {
       void loadAssetsForBackend(backend);
     }, 800);
@@ -521,8 +582,9 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
   const enterDemoMode = useCallback(() => {
     setBackend('demo');
     setPermissionStatus('granted');
-    setHistory([]);
-    setSessionShownIds(new Set());
+    historyRef.current = [];
+    sessionShownIdsRef.current = new Set();
+    setUndoCount(0);
     setDownloadStates({});
     void loadAssetsForBackend('demo');
   }, [loadAssetsForBackend]);
@@ -530,8 +592,9 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
   const exitDemoMode = useCallback(async () => {
     const realBackend = detectBestBackend();
     setBackend(realBackend);
-    setHistory([]);
-    setSessionShownIds(new Set());
+    historyRef.current = [];
+    sessionShownIdsRef.current = new Set();
+    setUndoCount(0);
     setDownloadStates({});
     const status = await getLibraryPermissionStatus(realBackend);
     setPermissionStatus(status);
@@ -548,114 +611,142 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
 
   const swipeRight = useCallback(
     (asset: MediaAsset) => {
+      if (sessionShownIdsRef.current.has(asset.id)) {
+        return;
+      }
       cancelAssetDownload(backend, asset.id);
-      const wasPreviouslyReviewed = reviewedIds.has(asset.id);
+      const wasPreviouslyReviewed = reviewedIdsRef.current.has(asset.id);
 
-      setHistory((prev) => [
-        ...prev,
-        {
-          asset,
-          decision: 'keep',
-          timestamp: Date.now(),
-          wasPreviouslyReviewed,
-        },
-      ]);
-
-      setReviewedIds((prev) => {
-        if (prev.has(asset.id)) return prev;
-        const next = new Set(prev);
-        next.add(asset.id);
-        return next;
+      historyRef.current.push({
+        asset,
+        decision: 'keep',
+        timestamp: Date.now(),
+        wasPreviouslyReviewed,
       });
 
-      setSessionShownIds((prev) => {
-        const next = new Set(prev);
-        next.add(asset.id);
-        return next;
-      });
+      sessionShownIdsRef.current.add(asset.id);
+      if (!wasPreviouslyReviewed) {
+        reviewedIdsRef.current.add(asset.id);
+        setReviewedCount(reviewedIdsRef.current.size);
+      }
+
+      setUndoCount(historyRef.current.length);
+      setCursorIndex((prev) => prev + 1);
+      schedulePersist(false);
     },
-    [backend, reviewedIds]
+    [backend, schedulePersist]
   );
 
   const swipeLeft = useCallback(
     (asset: MediaAsset) => {
+      if (sessionShownIdsRef.current.has(asset.id)) {
+        return;
+      }
       cancelAssetDownload(backend, asset.id);
-      const wasPreviouslyReviewed = reviewedIds.has(asset.id);
+      const wasPreviouslyReviewed = reviewedIdsRef.current.has(asset.id);
 
-      setHistory((prev) => [
-        ...prev,
-        {
-          asset,
-          decision: 'delete',
-          timestamp: Date.now(),
-          wasPreviouslyReviewed,
-        },
-      ]);
+      historyRef.current.push({
+        asset,
+        decision: 'delete',
+        timestamp: Date.now(),
+        wasPreviouslyReviewed,
+      });
 
-      setPendingDeleteIds((prev) => (prev.includes(asset.id) ? prev : [...prev, asset.id]));
-
-      setSessionShownIds((prev) => {
-        const next = new Set(prev);
-        next.add(asset.id);
+      sessionShownIdsRef.current.add(asset.id);
+      setPendingDeleteIds((prev) => {
+        if (prev.includes(asset.id)) return prev;
+        const next = [...prev, asset.id];
+        pendingDeleteIdsRef.current = next;
         return next;
       });
+
+      setUndoCount(historyRef.current.length);
+      setCursorIndex((prev) => prev + 1);
+      schedulePersist(false);
     },
-    [backend, reviewedIds]
+    [backend, schedulePersist]
   );
 
   const undoLastSwipe = useCallback((): SwipeHistoryEntry | null => {
-    if (history.length === 0) {
+    if (historyRef.current.length === 0) {
       return null;
     }
 
-    const last = history[history.length - 1];
-    setHistory((prev) => prev.slice(0, -1));
-
-    setSessionShownIds((prev) => {
-      const next = new Set(prev);
-      next.delete(last.asset.id);
-      return next;
-    });
+    const last = historyRef.current.pop()!;
+    sessionShownIdsRef.current.delete(last.asset.id);
 
     if (last.decision === 'delete') {
-      setPendingDeleteIds((prev) => prev.filter((id) => id !== last.asset.id));
-    } else if (!last.wasPreviouslyReviewed) {
-      setReviewedIds((prev) => {
-        const next = new Set(prev);
-        next.delete(last.asset.id);
+      setPendingDeleteIds((prev) => {
+        const next = prev.filter((id) => id !== last.asset.id);
+        pendingDeleteIdsRef.current = next;
         return next;
       });
+    } else if (!last.wasPreviouslyReviewed) {
+      reviewedIdsRef.current.delete(last.asset.id);
+      setReviewedCount(reviewedIdsRef.current.size);
     }
 
-    if (!matchesMediaFilter(last.asset, preferences.mediaFilter)) {
+    setUndoCount(historyRef.current.length);
+
+    if (!matchesMediaFilter(last.asset, latestPreferencesRef.current.mediaFilter)) {
       setPreferences((prev) => ({ ...prev, mediaFilter: 'all' }));
+      setQueueEpoch((e) => e + 1);
+    } else if (
+      cursorIndex > 0 &&
+      sessionQueue[cursorIndex - 1]?.id === last.asset.id
+    ) {
+      // Fast O(1) cursor step-back!
+      setCursorIndex((prev) => Math.max(0, prev - 1));
+    } else {
+      // Restoring an item from before a filter/sort change — place it directly on top
+      const existingIdx = sessionQueue.findIndex((item) => item.id === last.asset.id);
+      const insertAt =
+        existingIdx !== -1 && existingIdx < cursorIndex ? cursorIndex - 1 : cursorIndex;
+      setSessionQueue((prev) => {
+        const filtered = prev.filter((item) => item.id !== last.asset.id);
+        return [
+          ...filtered.slice(0, insertAt),
+          last.asset,
+          ...filtered.slice(insertAt),
+        ];
+      });
+      if (insertAt !== cursorIndex) {
+        setCursorIndex(insertAt);
+      }
     }
 
+    schedulePersist(false);
     return last;
-  }, [history, preferences.mediaFilter]);
+  }, [cursorIndex, sessionQueue, schedulePersist]);
 
-  const restoreFromTrash = useCallback((assetId: string) => {
-    setPendingDeleteIds((prev) => prev.filter((id) => id !== assetId));
-    setSessionShownIds((prev) => {
-      const next = new Set(prev);
-      next.delete(assetId);
-      return next;
-    });
-    setHistory((prev) => prev.filter((entry) => entry.asset.id !== assetId));
-  }, []);
+  const restoreFromTrash = useCallback(
+    (assetId: string) => {
+      setPendingDeleteIds((prev) => {
+        const next = prev.filter((id) => id !== assetId);
+        pendingDeleteIdsRef.current = next;
+        return next;
+      });
+      sessionShownIdsRef.current.delete(assetId);
+      historyRef.current = historyRef.current.filter((entry) => entry.asset.id !== assetId);
+      setUndoCount(historyRef.current.length);
+      setQueueEpoch((e) => e + 1);
+      schedulePersist(true);
+    },
+    [schedulePersist]
+  );
 
   const clearTrashBin = useCallback(() => {
-    const idsToRestore = new Set(pendingDeleteIds);
+    const idsToRestore = new Set(pendingDeleteIdsRef.current);
+    pendingDeleteIdsRef.current = [];
     setPendingDeleteIds([]);
-    setSessionShownIds((prev) => {
-      const next = new Set(prev);
-      for (const id of idsToRestore) {
-        next.delete(id);
-      }
-      return next;
-    });
-    setHistory((prev) => prev.filter((entry) => !idsToRestore.has(entry.asset.id)));
-  }, [pendingDeleteIds]);
+    for (const id of idsToRestore) {
+      sessionShownIdsRef.current.delete(id);
+    }
+    historyRef.current = historyRef.current.filter((entry) => !idsToRestore.has(entry.asset.id));
+    setUndoCount(historyRef.current.length);
+    setQueueEpoch((e) => e + 1);
+    schedulePersist(true);
+  }, [schedulePersist]);
 
   const confirmBatchDelete = useCallback(async (): Promise<BatchDeleteOutcome> => {
     if (pendingDeletes.length === 0) {
@@ -668,60 +759,91 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
     const outcome = await deleteAssetsInBatch(backend, ids);
     if (outcome.deleted) {
       const deletedSet = new Set(ids);
-      setAllAssets((prev) => prev.filter((item) => !deletedSet.has(item.id)));
+      pendingDeleteIdsRef.current = [];
       setPendingDeleteIds([]);
-      setReviewedIds((prev) => {
-        const next = new Set(prev);
-        for (const id of deletedSet) {
-          next.delete(id);
-        }
-        return next;
-      });
-      setSessionShownIds((prev) => {
-        const next = new Set(prev);
-        for (const id of deletedSet) {
-          next.delete(id);
-        }
-        return next;
-      });
-      setHistory((prev) => prev.filter((entry) => !deletedSet.has(entry.asset.id)));
-      setLifetimeFreedBytes((prev) => prev + bytesToFree);
-      setLifetimeDeletedCount((prev) => prev + ids.length);
+
+      for (const id of deletedSet) {
+        reviewedIdsRef.current.delete(id);
+        sessionShownIdsRef.current.delete(id);
+      }
+      historyRef.current = historyRef.current.filter(
+        (entry) => !deletedSet.has(entry.asset.id)
+      );
+
+      latestLifetimeRef.current = {
+        bytes: latestLifetimeRef.current.bytes + bytesToFree,
+        count: latestLifetimeRef.current.count + ids.length,
+      };
+
+      setReviewedCount(reviewedIdsRef.current.size);
+      setUndoCount(historyRef.current.length);
+      setAllAssets((prev) => prev.filter((item) => !deletedSet.has(item.id)));
+      setLifetimeFreedBytes(latestLifetimeRef.current.bytes);
+      setLifetimeDeletedCount(latestLifetimeRef.current.count);
       setLastDeletionSummary({
         deletedCount: ids.length,
         freedBytes: bytesToFree,
         completedAt: Date.now(),
       });
+      schedulePersist(true);
     }
     return outcome;
-  }, [backend, pendingDeletes]);
+  }, [backend, pendingDeletes, schedulePersist]);
 
-  const setSortMode = useCallback((mode: SortMode) => {
-    setPreferences((prev) => ({ ...prev, sortMode: mode }));
-    if (mode === 'shuffle') {
-      setShuffleSeed((Date.now() ^ Math.floor(Math.random() * 1_000_000)) & 0x7fffffff);
-      setSessionShownIds(new Set());
-    }
-  }, []);
+  const setSortMode = useCallback(
+    (mode: SortMode) => {
+      setPreferences((prev) => {
+        const next = { ...prev, sortMode: mode };
+        latestPreferencesRef.current = next;
+        return next;
+      });
+      if (mode === 'shuffle') {
+        sessionShownIdsRef.current = new Set();
+        setShuffleSeed((Date.now() ^ Math.floor(Math.random() * 1_000_000)) & 0x7fffffff);
+      }
+      schedulePersist(true);
+    },
+    [schedulePersist]
+  );
 
-  const setMediaFilter = useCallback((filter: MediaFilter) => {
-    setPreferences((prev) => ({ ...prev, mediaFilter: filter }));
-  }, []);
+  const setMediaFilter = useCallback(
+    (filter: MediaFilter) => {
+      setPreferences((prev) => {
+        const next = { ...prev, mediaFilter: filter };
+        latestPreferencesRef.current = next;
+        return next;
+      });
+      schedulePersist(true);
+    },
+    [schedulePersist]
+  );
 
   const reshuffleDeck = useCallback(() => {
+    sessionShownIdsRef.current = new Set();
     setShuffleSeed((Date.now() ^ Math.floor(Math.random() * 1_000_000)) & 0x7fffffff);
-    setSessionShownIds(new Set());
   }, []);
 
-  const updatePreferences = useCallback((patch: Partial<AppPreferences>) => {
-    setPreferences((prev) => ({ ...prev, ...patch }));
-  }, []);
+  const updatePreferences = useCallback(
+    (patch: Partial<AppPreferences>) => {
+      setPreferences((prev) => {
+        const next = { ...prev, ...patch };
+        latestPreferencesRef.current = next;
+        return next;
+      });
+      schedulePersist(true);
+    },
+    [schedulePersist]
+  );
 
   const resetReviewedHistory = useCallback(() => {
-    setReviewedIds(new Set());
-    setSessionShownIds(new Set());
-    setHistory([]);
-  }, []);
+    reviewedIdsRef.current = new Set();
+    sessionShownIdsRef.current = new Set();
+    historyRef.current = [];
+    setReviewedCount(0);
+    setUndoCount(0);
+    setQueueEpoch((e) => e + 1);
+    schedulePersist(true);
+  }, [schedulePersist]);
 
   const clearAppCache = useCallback(async () => {
     await clearTemporaryMediaCache(backend);
@@ -744,14 +866,16 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       isIndexingLibrary,
       indexingProgress,
       allAssets,
-      deck,
+      visibleCards,
+      remainingCount,
       pendingDeletes,
       pendingFreedBytes,
       lifetimeFreedBytes,
       lifetimeDeletedCount,
-      reviewedIds,
-      history,
-      canUndo: history.length > 0,
+      reviewedCount,
+      isAssetReviewed,
+      undoCount,
+      canUndo: undoCount > 0,
       preferences,
       downloadStates,
       thumbnailUris,
@@ -788,13 +912,15 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       isIndexingLibrary,
       indexingProgress,
       allAssets,
-      deck,
+      visibleCards,
+      remainingCount,
       pendingDeletes,
       pendingFreedBytes,
       lifetimeFreedBytes,
       lifetimeDeletedCount,
-      reviewedIds,
-      history,
+      reviewedCount,
+      isAssetReviewed,
+      undoCount,
       preferences,
       downloadStates,
       thumbnailUris,

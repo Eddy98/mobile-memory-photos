@@ -189,6 +189,8 @@ export default function TrashReviewScreen() {
                       {thumb ? (
                         <Image
                           source={{ uri: thumb }}
+                          cachePolicy={thumb.startsWith('ph://') ? 'memory' : 'memory-disk'}
+                          allowDownscaling={!thumb.startsWith('ph://')}
                           contentFit="cover"
                           style={styles.tileImage}
                         />
