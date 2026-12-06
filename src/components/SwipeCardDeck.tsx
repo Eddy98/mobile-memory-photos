@@ -74,8 +74,8 @@ export const SwipeCardDeck = forwardRef<SwipeCardDeckRef, SwipeCardDeckProps>(
 
     const completeSwipe = useCallback(
       (direction: 'left' | 'right') => {
+        isAnimatingOut.current = false;
         if (!topCard) {
-          isAnimatingOut.current = false;
           return;
         }
         if (direction === 'left') {

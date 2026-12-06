@@ -1,66 +1,68 @@
 import React from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SessionDeletionSummary } from '../types/media';
 import { COLORS, RADIUS, SPACING } from '../theme/colors';
 import { formatBytes } from '../utils/format';
 
 interface DeletionSummaryModalProps {
-  summary: SessionDeletionSummary | null;
+  summary: SessionDeletionSummary;
   lifetimeFreedBytes: number;
   isDemoMode: boolean;
   onDismiss: () => void;
 }
 
+/**
+ * Inline celebratory summary displayed inside the Trash Review screen after batch deletion
+ * succeeds — avoids stacking a native RN <Modal> on top of a dismissing iOS navigation modal.
+ */
 export function DeletionSummaryModal({
   summary,
   lifetimeFreedBytes,
   isDemoMode,
   onDismiss,
 }: DeletionSummaryModalProps) {
-  if (!summary) {
-    return null;
-  }
-
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={onDismiss}>
-      <View style={styles.backdrop}>
-        <View style={styles.card}>
-          <View style={styles.iconCircle}>
-            <Ionicons name="checkmark-done" size={38} color={COLORS.keep} />
-          </View>
-
-          <Text style={styles.heading}>Storage Freed!</Text>
-          <Text style={styles.bigNumber}>{formatBytes(summary.freedBytes)}</Text>
-
-          <Text style={styles.description}>
-            {summary.deletedCount} {summary.deletedCount === 1 ? 'item' : 'items'}{' '}
-            {isDemoMode
-              ? 'removed from the demo library.'
-              : 'moved to your iPhone’s Recently Deleted album, where Apple keeps them recoverable for 30 days.'}
-          </Text>
-
-          <View style={styles.lifetimeBox}>
-            <Ionicons name="trophy-outline" size={18} color={COLORS.undo} />
-            <Text style={styles.lifetimeText}>
-              All-time space reclaimed:{' '}
-              <Text style={styles.lifetimeValue}>{formatBytes(lifetimeFreedBytes)}</Text>
-            </Text>
-          </View>
-
-          <Pressable style={styles.ctaButton} onPress={onDismiss}>
-            <Text style={styles.ctaText}>Continue Cleaning</Text>
-          </Pressable>
+    <View style={styles.container}>
+      <View style={styles.card}>
+        <View style={styles.iconCircle}>
+          <Ionicons name="checkmark-done" size={38} color={COLORS.keep} />
         </View>
+
+        <Text style={styles.heading}>Storage Freed!</Text>
+        <Text style={styles.bigNumber}>{formatBytes(summary.freedBytes)}</Text>
+
+        <Text style={styles.description}>
+          {summary.deletedCount} {summary.deletedCount === 1 ? 'item' : 'items'}{' '}
+          {isDemoMode
+            ? 'removed from the demo library.'
+            : 'moved to your iPhone’s Recently Deleted album, where Apple keeps them recoverable for 30 days.'}
+        </Text>
+
+        <View style={styles.lifetimeBox}>
+          <Ionicons name="trophy-outline" size={18} color={COLORS.undo} />
+          <Text style={styles.lifetimeText}>
+            All-time space reclaimed:{' '}
+            <Text style={styles.lifetimeValue}>{formatBytes(lifetimeFreedBytes)}</Text>
+          </Text>
+        </View>
+
+        <Pressable
+          style={styles.ctaButton}
+          onPress={onDismiss}
+          accessibilityRole="button"
+          accessibilityLabel="Continue Cleaning"
+        >
+          <Text style={styles.ctaText}>Continue Cleaning</Text>
+        </Pressable>
       </View>
-    </Modal>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
+  container: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.78)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: SPACING.xl,

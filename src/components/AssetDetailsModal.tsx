@@ -1,5 +1,5 @@
 import React from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { MediaAsset } from '../types/media';
 import { COLORS, RADIUS, SPACING } from '../theme/colors';
@@ -17,7 +17,7 @@ interface AssetDetailsModalProps {
 }
 
 export function AssetDetailsModal({ asset, visible, onClose }: AssetDetailsModalProps) {
-  if (!asset) {
+  if (!asset || !visible) {
     return null;
   }
 
@@ -64,46 +64,57 @@ export function AssetDetailsModal({ asset, visible, onClose }: AssetDetailsModal
   }
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose}>
-        <Pressable style={styles.card} onPress={(e) => e.stopPropagation()}>
-          <View style={styles.header}>
-            <Text style={styles.title}>Media Details</Text>
-            <Pressable onPress={onClose} style={styles.closeBtn} hitSlop={8}>
-              <Ionicons name="close" size={18} color={COLORS.textSecondary} />
-            </Pressable>
-          </View>
-
-          <View style={styles.rowsContainer}>
-            {rows.map((row) => (
-              <View key={row.label} style={styles.row}>
-                <View style={styles.rowLeft}>
-                  <Ionicons name={row.icon} size={16} color={COLORS.textMuted} />
-                  <Text style={styles.rowLabel}>{row.label}</Text>
-                </View>
-                <Text style={styles.rowValue} numberOfLines={1}>
-                  {row.value}
-                </Text>
-              </View>
-            ))}
-          </View>
-
-          <Pressable style={styles.closeAction} onPress={onClose}>
-            <Text style={styles.closeActionText}>Close</Text>
+    <View style={styles.backdrop}>
+      <Pressable style={styles.dismissLayer} onPress={onClose} accessibilityLabel="Close details" />
+      <View style={styles.card}>
+        <View style={styles.header}>
+          <Text style={styles.title}>Media Details</Text>
+          <Pressable onPress={onClose} style={styles.closeBtn} hitSlop={8}>
+            <Ionicons name="close" size={18} color={COLORS.textSecondary} />
           </Pressable>
+        </View>
+
+        <View style={styles.rowsContainer}>
+          {rows.map((row) => (
+            <View key={row.label} style={styles.row}>
+              <View style={styles.rowLeft}>
+                <Ionicons name={row.icon} size={16} color={COLORS.textMuted} />
+                <Text style={styles.rowLabel}>{row.label}</Text>
+              </View>
+              <Text style={styles.rowValue} numberOfLines={1}>
+                {row.value}
+              </Text>
+            </View>
+          ))}
+        </View>
+
+        <Pressable style={styles.closeAction} onPress={onClose}>
+          <Text style={styles.closeActionText}>Close</Text>
         </Pressable>
-      </Pressable>
-    </Modal>
+      </View>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   backdrop: {
-    flex: 1,
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
     backgroundColor: 'rgba(0, 0, 0, 0.72)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: SPACING.xl,
+    zIndex: 100,
+  },
+  dismissLayer: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
   },
   card: {
     width: '100%',

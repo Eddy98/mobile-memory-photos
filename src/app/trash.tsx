@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
-  Modal,
   Platform,
   Pressable,
   StyleSheet,
@@ -19,12 +18,16 @@ import { COLORS, RADIUS, SPACING } from '../theme/colors';
 import { formatAssetDate, formatBytes, formatDuration } from '../utils/format';
 import { triggerHaptic } from '../utils/haptics';
 import { MediaAsset } from '../types/media';
+import { DeletionSummaryModal } from '../components/DeletionSummaryModal';
 
 export default function TrashReviewScreen() {
   const {
     isDemoMode,
     pendingDeletes,
     pendingFreedBytes,
+    lifetimeFreedBytes,
+    lastDeletionSummary,
+    dismissDeletionSummary,
     preferences,
     thumbnailUris,
     ensureThumbnailLoaded,
@@ -44,37 +47,42 @@ export default function TrashReviewScreen() {
     }
   }, [pendingDeletes, ensureThumbnailLoaded]);
 
+  // Clear any deletion summary if the user dismisses the iOS modal sheet via swipe-down
+  useEffect(() => {
+    return () => {
+      dismissDeletionSummary();
+    };
+  }, [dismissDeletionSummary]);
+
+  const handleClose = () => {
+    if (lastDeletionSummary) {
+      dismissDeletionSummary();
+    }
+    router.back();
+  };
+
   const handleConfirmDelete = async () => {
     if (pendingDeletes.length === 0 || isDeleting) {
       return;
     }
 
-    const executeDelete = async () => {
-      setIsDeleting(true);
-      setStatusMessage(null);
-      try {
-        const outcome = await confirmBatchDelete();
-        if (outcome.deleted) {
-          triggerHaptic('success', preferences.hapticsEnabled);
-          router.back();
-        } else if (outcome.cancelled) {
-          setStatusMessage('Deletion cancelled — your items remain safely in this bin.');
-        } else {
-          setStatusMessage(outcome.error ?? 'Could not complete deletion.');
-        }
-      } finally {
-        setIsDeleting(false);
+    setIsDeleting(true);
+    setStatusMessage(null);
+    setPreviewAsset(null);
+    try {
+      const outcome = await confirmBatchDelete();
+      if (outcome.deleted) {
+        triggerHaptic('success', preferences.hapticsEnabled);
+        // Stay on this screen and display the inline DeletionSummaryModal —
+        // avoids iOS UIKit touch freezes from mounting a <Modal> during router.back().
+      } else if (outcome.cancelled) {
+        setStatusMessage('Deletion cancelled — your items remain safely in this bin.');
+      } else {
+        setStatusMessage(outcome.error ?? 'Could not complete deletion.');
       }
-    };
-
-    if (Platform.OS === 'web') {
-      await executeDelete();
-      return;
+    } finally {
+      setIsDeleting(false);
     }
-
-    // Native iOS already pops up Apple's single-sheet deletion confirmation,
-    // so we invoke confirmBatchDelete directly (no double confirmation!).
-    await executeDelete();
   };
 
   const handleRestoreAll = () => {
@@ -114,7 +122,7 @@ export default function TrashReviewScreen() {
         </View>
         <Pressable
           style={styles.closeBtn}
-          onPress={() => router.back()}
+          onPress={handleClose}
           accessibilityRole="button"
           accessibilityLabel="Close trash review"
         >
@@ -122,197 +130,206 @@ export default function TrashReviewScreen() {
         </Pressable>
       </View>
 
-      {/* Safety Notice */}
-      <View style={styles.safetyCard}>
-        <Ionicons name="shield-checkmark-outline" size={18} color={COLORS.keep} />
-        <Text style={styles.safetyText}>
-          {isDemoMode
-            ? 'Demo mode: Confirming will remove items from this demo session only.'
-            : 'Nothing has been deleted yet. Confirming moves these items to Apple’s “Recently Deleted” album for 30 days.'}
-        </Text>
-      </View>
-
-      {statusMessage && (
-        <View style={styles.statusBanner}>
-          <Ionicons name="alert-circle-outline" size={16} color={COLORS.undo} />
-          <Text style={styles.statusText}>{statusMessage}</Text>
-        </View>
-      )}
-
-      {/* Grid of Staged Items */}
-      {pendingDeletes.length === 0 ? (
-        <View style={styles.emptyBox}>
-          <Ionicons name="trash-bin-outline" size={44} color={COLORS.textMuted} />
-          <Text style={styles.emptyTitle}>Trash Bin is Empty</Text>
-          <Text style={styles.emptyDesc}>
-            Swipe left on photos or videos you want to clear out. They will collect here until
-            you’re ready to delete them in one batch.
-          </Text>
-          <Pressable style={styles.backToSwipeBtn} onPress={() => router.back()}>
-            <Text style={styles.backToSwipeText}>Back to Swiping</Text>
-          </Pressable>
-        </View>
-      ) : (
-        <FlatList
-          data={pendingDeletes}
-          keyExtractor={(item) => item.id}
-          numColumns={3}
-          contentContainerStyle={styles.gridContent}
-          columnWrapperStyle={styles.gridRow}
-          renderItem={({ item }) => {
-            const thumb = thumbnailUris[item.id] || item.thumbnailUri || item.uri;
-            return (
-              <View style={styles.gridTile}>
-                <Pressable
-                  style={styles.tilePreviewPress}
-                  onPress={() => setPreviewAsset(item)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Preview ${item.filename}, ${formatBytes(item.fileSize)}`}
-                >
-                  {thumb ? (
-                    <Image
-                      source={{ uri: thumb }}
-                      contentFit="cover"
-                      style={styles.tileImage}
-                    />
-                  ) : (
-                    <View style={styles.tilePlaceholder}>
-                      <Ionicons name="image-outline" size={22} color={COLORS.textMuted} />
-                    </View>
-                  )}
-
-                  {/* Video duration badge */}
-                  {item.mediaType === 'video' && (
-                    <View style={styles.tileVideoBadge}>
-                      <Ionicons name="play" size={9} color={COLORS.white} />
-                      <Text style={styles.tileBadgeText}>{formatDuration(item.duration)}</Text>
-                    </View>
-                  )}
-
-                  {/* Size footer pill */}
-                  <View style={styles.tileSizeFooter}>
-                    {item.isInCloud && (
-                      <Ionicons name="cloud-outline" size={10} color={COLORS.cloud} />
-                    )}
-                    <Text style={styles.tileSizeText} numberOfLines={1}>
-                      {formatBytes(item.fileSize)}
-                    </Text>
-                  </View>
-                </Pressable>
-
-                {/* Sibling Quick Restore Button (avoids nested interactive elements) */}
-                <Pressable
-                  style={styles.restoreBadgeBtn}
-                  hitSlop={6}
-                  onPress={() => {
-                    triggerHaptic('undo', preferences.hapticsEnabled);
-                    restoreFromTrash(item.id);
-                  }}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Restore ${item.filename}`}
-                >
-                  <Ionicons name="arrow-undo" size={13} color={COLORS.white} />
-                </Pressable>
-              </View>
-            );
-          }}
+      {lastDeletionSummary ? (
+        <DeletionSummaryModal
+          summary={lastDeletionSummary}
+          lifetimeFreedBytes={lifetimeFreedBytes}
+          isDemoMode={isDemoMode}
+          onDismiss={handleClose}
         />
+      ) : (
+        <>
+          {/* Safety Notice */}
+          <View style={styles.safetyCard}>
+            <Ionicons name="shield-checkmark-outline" size={18} color={COLORS.keep} />
+            <Text style={styles.safetyText}>
+              {isDemoMode
+                ? 'Demo mode: Confirming will remove items from this demo session only.'
+                : 'Nothing has been deleted yet. Confirming moves these items to Apple’s “Recently Deleted” album for 30 days.'}
+            </Text>
+          </View>
+
+          {statusMessage && (
+            <View style={styles.statusBanner}>
+              <Ionicons name="alert-circle-outline" size={16} color={COLORS.undo} />
+              <Text style={styles.statusText}>{statusMessage}</Text>
+            </View>
+          )}
+
+          {/* Grid of Staged Items */}
+          {pendingDeletes.length === 0 ? (
+            <View style={styles.emptyBox}>
+              <Ionicons name="trash-bin-outline" size={44} color={COLORS.textMuted} />
+              <Text style={styles.emptyTitle}>Trash Bin is Empty</Text>
+              <Text style={styles.emptyDesc}>
+                Swipe left on photos or videos you want to clear out. They will collect here until
+                you’re ready to delete them in one batch.
+              </Text>
+              <Pressable style={styles.backToSwipeBtn} onPress={handleClose}>
+                <Text style={styles.backToSwipeText}>Back to Swiping</Text>
+              </Pressable>
+            </View>
+          ) : (
+            <FlatList
+              data={pendingDeletes}
+              keyExtractor={(item) => item.id}
+              numColumns={3}
+              contentContainerStyle={styles.gridContent}
+              columnWrapperStyle={styles.gridRow}
+              renderItem={({ item }) => {
+                const thumb = thumbnailUris[item.id] || item.thumbnailUri || item.uri;
+                return (
+                  <View style={styles.gridTile}>
+                    <Pressable
+                      style={styles.tilePreviewPress}
+                      onPress={() => setPreviewAsset(item)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Preview ${item.filename}, ${formatBytes(item.fileSize)}`}
+                    >
+                      {thumb ? (
+                        <Image
+                          source={{ uri: thumb }}
+                          contentFit="cover"
+                          style={styles.tileImage}
+                        />
+                      ) : (
+                        <View style={styles.tilePlaceholder}>
+                          <Ionicons name="image-outline" size={22} color={COLORS.textMuted} />
+                        </View>
+                      )}
+
+                      {/* Video duration badge */}
+                      {item.mediaType === 'video' && (
+                        <View style={styles.tileVideoBadge}>
+                          <Ionicons name="play" size={9} color={COLORS.white} />
+                          <Text style={styles.tileBadgeText}>{formatDuration(item.duration)}</Text>
+                        </View>
+                      )}
+
+                      {/* Size footer pill */}
+                      <View style={styles.tileSizeFooter}>
+                        {item.isInCloud && (
+                          <Ionicons name="cloud-outline" size={10} color={COLORS.cloud} />
+                        )}
+                        <Text style={styles.tileSizeText} numberOfLines={1}>
+                          {formatBytes(item.fileSize)}
+                        </Text>
+                      </View>
+                    </Pressable>
+
+                    {/* Sibling Quick Restore Button (avoids nested interactive elements) */}
+                    <Pressable
+                      style={styles.restoreBadgeBtn}
+                      hitSlop={6}
+                      onPress={() => {
+                        triggerHaptic('undo', preferences.hapticsEnabled);
+                        restoreFromTrash(item.id);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Restore ${item.filename}`}
+                    >
+                      <Ionicons name="arrow-undo" size={13} color={COLORS.white} />
+                    </Pressable>
+                  </View>
+                );
+              }}
+            />
+          )}
+
+          {/* Sticky Bottom Batch-Delete Action Bar */}
+          {pendingDeletes.length > 0 && (
+            <View style={styles.footer}>
+              <Pressable
+                style={styles.restoreAllBtn}
+                onPress={handleRestoreAll}
+                disabled={isDeleting}
+              >
+                <Text style={styles.restoreAllText}>Restore All</Text>
+              </Pressable>
+
+              <Pressable
+                style={[styles.deleteAllBtn, isDeleting && styles.deleteAllBtnBusy]}
+                onPress={() => void handleConfirmDelete()}
+                disabled={isDeleting}
+                accessibilityRole="button"
+                accessibilityLabel={`Delete ${pendingDeletes.length} items and free ${formatBytes(pendingFreedBytes)}`}
+              >
+                {isDeleting ? (
+                  <ActivityIndicator color={COLORS.white} size="small" />
+                ) : (
+                  <>
+                    <Ionicons name="trash" size={18} color={COLORS.white} />
+                    <Text style={styles.deleteAllText}>
+                      Delete {pendingDeletes.length} • Free {formatBytes(pendingFreedBytes)}
+                    </Text>
+                  </>
+                )}
+              </Pressable>
+            </View>
+          )}
+        </>
       )}
 
-      {/* Sticky Bottom Batch-Delete Action Bar */}
-      {pendingDeletes.length > 0 && (
-        <View style={styles.footer}>
+      {/* Tap-to-Inspect In-Tree Preview Overlay (avoids nested native iOS <Modal>) */}
+      {previewAsset && (
+        <View style={styles.previewBackdrop}>
           <Pressable
-            style={styles.restoreAllBtn}
-            onPress={handleRestoreAll}
-            disabled={isDeleting}
-          >
-            <Text style={styles.restoreAllText}>Restore All</Text>
-          </Pressable>
+            style={styles.previewDismissLayer}
+            onPress={() => setPreviewAsset(null)}
+            accessibilityLabel="Dismiss preview"
+          />
+          <View style={styles.previewCard}>
+            <View style={styles.previewMediaBox}>
+              <Image
+                source={{
+                  uri:
+                    previewAsset.uri ||
+                    thumbnailUris[previewAsset.id] ||
+                    previewAsset.thumbnailUri,
+                }}
+                contentFit="contain"
+                style={styles.previewImage}
+              />
+            </View>
 
-          <Pressable
-            style={[styles.deleteAllBtn, isDeleting && styles.deleteAllBtnBusy]}
-            onPress={() => void handleConfirmDelete()}
-            disabled={isDeleting}
-            accessibilityRole="button"
-            accessibilityLabel={`Delete ${pendingDeletes.length} items and free ${formatBytes(pendingFreedBytes)}`}
-          >
-            {isDeleting ? (
-              <ActivityIndicator color={COLORS.white} size="small" />
-            ) : (
-              <>
-                <Ionicons name="trash" size={18} color={COLORS.white} />
-                <Text style={styles.deleteAllText}>
-                  Delete {pendingDeletes.length} • Free {formatBytes(pendingFreedBytes)}
+            <View style={styles.previewMeta}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.previewFilename} numberOfLines={1}>
+                  {previewAsset.filename}
                 </Text>
-              </>
-            )}
-          </Pressable>
-        </View>
-      )}
-
-      {/* Tap-to-Inspect Preview Modal */}
-      <Modal
-        visible={Boolean(previewAsset)}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setPreviewAsset(null)}
-      >
-        {previewAsset && (
-          <View style={styles.previewBackdrop}>
-            <View style={styles.previewCard}>
-              <View style={styles.previewMediaBox}>
-                <Image
-                  source={{
-                    uri:
-                      previewAsset.uri ||
-                      thumbnailUris[previewAsset.id] ||
-                      previewAsset.thumbnailUri,
-                  }}
-                  contentFit="contain"
-                  style={styles.previewImage}
-                />
-              </View>
-
-              <View style={styles.previewMeta}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.previewFilename} numberOfLines={1}>
-                    {previewAsset.filename}
-                  </Text>
-                  <Text style={styles.previewSub}>
-                    {formatAssetDate(previewAsset.creationTime)} •{' '}
-                    {formatBytes(previewAsset.fileSize)}
-                    {previewAsset.mediaType === 'video'
-                      ? ` • Video (${formatDuration(previewAsset.duration)})`
-                      : ''}
-                  </Text>
-                </View>
-              </View>
-
-              <View style={styles.previewActions}>
-                <Pressable
-                  style={styles.previewRestoreBtn}
-                  onPress={() => {
-                    triggerHaptic('undo', preferences.hapticsEnabled);
-                    restoreFromTrash(previewAsset.id);
-                    setPreviewAsset(null);
-                  }}
-                >
-                  <Ionicons name="arrow-undo" size={16} color={COLORS.background} />
-                  <Text style={styles.previewRestoreText}>Restore & Keep</Text>
-                </Pressable>
-
-                <Pressable
-                  style={styles.previewCloseBtn}
-                  onPress={() => setPreviewAsset(null)}
-                >
-                  <Text style={styles.previewCloseText}>Keep in Trash</Text>
-                </Pressable>
+                <Text style={styles.previewSub}>
+                  {formatAssetDate(previewAsset.creationTime)} •{' '}
+                  {formatBytes(previewAsset.fileSize)}
+                  {previewAsset.mediaType === 'video'
+                    ? ` • Video (${formatDuration(previewAsset.duration)})`
+                    : ''}
+                </Text>
               </View>
             </View>
+
+            <View style={styles.previewActions}>
+              <Pressable
+                style={styles.previewRestoreBtn}
+                onPress={() => {
+                  triggerHaptic('undo', preferences.hapticsEnabled);
+                  restoreFromTrash(previewAsset.id);
+                  setPreviewAsset(null);
+                }}
+              >
+                <Ionicons name="arrow-undo" size={16} color={COLORS.background} />
+                <Text style={styles.previewRestoreText}>Restore & Keep</Text>
+              </Pressable>
+
+              <Pressable
+                style={styles.previewCloseBtn}
+                onPress={() => setPreviewAsset(null)}
+              >
+                <Text style={styles.previewCloseText}>Keep in Trash</Text>
+              </Pressable>
+            </View>
           </View>
-        )}
-      </Modal>
+        </View>
+      )}
     </SafeAreaView>
   );
 }
@@ -549,11 +566,23 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   previewBackdrop: {
-    flex: 1,
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
     backgroundColor: 'rgba(0, 0, 0, 0.85)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: SPACING.xl,
+    zIndex: 50,
+  },
+  previewDismissLayer: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
   },
   previewCard: {
     width: '100%',

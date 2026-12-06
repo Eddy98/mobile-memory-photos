@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -31,16 +30,15 @@ export function SortFilterSheet({
   onSelectFilter,
   onReshuffle,
 }: SortFilterSheetProps) {
+  if (!visible) {
+    return null;
+  }
+
   return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="slide"
-      onRequestClose={onClose}
-    >
-      <Pressable style={styles.backdrop} onPress={onClose}>
-        <Pressable style={styles.sheet} onPress={(e) => e.stopPropagation()}>
-          <View style={styles.grabber} />
+    <View style={styles.backdrop}>
+      <Pressable style={styles.dismissLayer} onPress={onClose} accessibilityLabel="Close sheet" />
+      <View style={styles.sheet}>
+        <View style={styles.grabber} />
 
           <View style={styles.headerRow}>
             <Text style={styles.sheetTitle}>Sort & Filter</Text>
@@ -134,20 +132,31 @@ export function SortFilterSheet({
             </View>
           </ScrollView>
 
-          <Pressable style={styles.doneButton} onPress={onClose}>
-            <Text style={styles.doneButtonText}>Done</Text>
-          </Pressable>
+        <Pressable style={styles.doneButton} onPress={onClose}>
+          <Text style={styles.doneButtonText}>Done</Text>
         </Pressable>
-      </Pressable>
-    </Modal>
+      </View>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   backdrop: {
-    flex: 1,
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
     backgroundColor: 'rgba(0, 0, 0, 0.65)',
     justifyContent: 'flex-end',
+    zIndex: 100,
+  },
+  dismissLayer: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
   },
   sheet: {
     backgroundColor: COLORS.surface,

@@ -26,7 +26,6 @@ import { SwipeCardDeck, SwipeCardDeckRef } from '../components/SwipeCardDeck';
 import { SortFilterSheet } from '../components/SortFilterSheet';
 import { AssetDetailsModal } from '../components/AssetDetailsModal';
 import { OnboardingView } from '../components/OnboardingView';
-import { DeletionSummaryModal } from '../components/DeletionSummaryModal';
 
 export default function HomeSwipeScreen() {
   const {
@@ -46,8 +45,6 @@ export default function HomeSwipeScreen() {
     preferences,
     downloadStates,
     thumbnailUris,
-    lastDeletionSummary,
-    dismissDeletionSummary,
     requestPermission,
     openLimitedPicker,
     enterDemoMode,
@@ -111,7 +108,7 @@ export default function HomeSwipeScreen() {
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (sortSheetVisible || detailsVisible || Boolean(lastDeletionSummary)) {
+      if (sortSheetVisible || detailsVisible) {
         return;
       }
       if (event.key === 'ArrowLeft') {
@@ -127,7 +124,7 @@ export default function HomeSwipeScreen() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [sortSheetVisible, detailsVisible, lastDeletionSummary, handleUndo]);
+  }, [sortSheetVisible, detailsVisible, handleUndo]);
 
   if (isHydrating) {
     return (
@@ -475,13 +472,6 @@ export default function HomeSwipeScreen() {
         asset={currentCard}
         visible={detailsVisible}
         onClose={() => setDetailsVisible(false)}
-      />
-
-      <DeletionSummaryModal
-        summary={lastDeletionSummary}
-        lifetimeFreedBytes={lifetimeFreedBytes}
-        isDemoMode={isDemoMode}
-        onDismiss={dismissDeletionSummary}
       />
     </SafeAreaView>
   );
