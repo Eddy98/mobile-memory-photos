@@ -7,7 +7,7 @@ import { AssetDownloadState, MediaAsset } from '../types/media';
 import { COLORS, RADIUS } from '../theme/colors';
 import { formatAssetDate, formatBytes, formatDuration } from '../utils/format';
 import { isPanoramaAsset } from '../utils/mediaHelpers';
-import { VideoCardPlayer } from './VideoCardPlayer';
+import { VideoCardPlayer, VideoFallbackStage } from './VideoCardPlayer';
 
 interface MediaCardContentProps {
   asset: MediaAsset;
@@ -19,7 +19,7 @@ interface MediaCardContentProps {
   isPreviouslyReviewed: boolean;
   onRetryDownload?: () => void;
   onOpenPanorama?: () => void;
-  onRequestFallbackVideoUri?: () => Promise<string | null>;
+  onRequestFallbackVideoUri?: (stage: VideoFallbackStage) => Promise<string | null>;
 }
 
 export function MediaCardContent({

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useEvent } from 'expo';
 import { useVideoPlayer, VideoView } from 'expo-video';
@@ -6,13 +6,15 @@ import { Ionicons } from '@expo/vector-icons';
 import { COLORS, RADIUS } from '../theme/colors';
 import { formatDuration } from '../utils/format';
 
+export type VideoFallbackStage = 'export' | 'cacheCopy';
+
 interface VideoCardPlayerProps {
   uri: string;
   isActive: boolean;
   autoPlay: boolean;
   defaultMuted: boolean;
   fallbackDuration: number;
-  onRequestFallbackUri?: () => Promise<string | null>;
+  onRequestFallbackUri?: (stage: VideoFallbackStage) => Promise<string | null>;
 }
 
 export function VideoCardPlayer({
@@ -23,23 +25,32 @@ export function VideoCardPlayer({
   fallbackDuration,
   onRequestFallbackUri,
 }: VideoCardPlayerProps) {
+  const videoViewRef = useRef<VideoView>(null);
+
   const [muted, setMuted] = useState(defaultMuted);
   const [progress, setProgress] = useState(0);
   const [currentSec, setCurrentSec] = useState(0);
-  const [isRecoveringFallback, setIsRecoveringFallback] = useState(false);
+  const [loadingStageLabel, setLoadingStageLabel] = useState<string | null>('Loading video…');
   const [failedMessage, setFailedMessage] = useState<string | null>(null);
 
   const activeUriRef = useRef(uri);
-  const triedFallbackRef = useRef(false);
+  const fallbackStepRef = useRef<0 | 1 | 2>(0);
+  const isAdvancingStageRef = useRef(false);
   const userPausedRef = useRef(false);
+  const isActiveRef = useRef(isActive);
+  const autoPlayRef = useRef(autoPlay);
 
-  const player = useVideoPlayer(uri, (instance) => {
+  useEffect(() => {
+    isActiveRef.current = isActive;
+    autoPlayRef.current = autoPlay;
+  }, [isActive, autoPlay]);
+
+  // Initialize with `null` so we explicitly await `replaceAsync` (the official expo-video
+  // pattern for async `ph://` PhotoKit URLs — avoids unobserved Swift init Task drops).
+  const player = useVideoPlayer(null, (instance) => {
     instance.loop = true;
     instance.muted = defaultMuted;
     instance.timeUpdateEventInterval = 0.25;
-    if (isActive && autoPlay) {
-      instance.play();
-    }
   });
 
   const { isPlaying } = useEvent(player, 'playingChange', {
@@ -51,18 +62,103 @@ export function VideoCardPlayer({
     error: undefined,
   });
 
-  // Start playback reliably once async ph:// or iCloud source transitions to readyToPlay
+  const loadIntoPlayer = useCallback(
+    async (targetUri: string, label: string): Promise<boolean> => {
+      activeUriRef.current = targetUri;
+      setLoadingStageLabel(label);
+      setFailedMessage(null);
+      try {
+        await player.replaceAsync({ uri: targetUri });
+        if (isActiveRef.current && autoPlayRef.current && !userPausedRef.current) {
+          player.play();
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [player]
+  );
+
+  const advanceFallbackStage = useCallback(
+    async (reason?: string) => {
+      if (isAdvancingStageRef.current) {
+        return;
+      }
+      isAdvancingStageRef.current = true;
+
+      try {
+        while (fallbackStepRef.current < 2 && onRequestFallbackUri) {
+          const nextStage: VideoFallbackStage =
+            fallbackStepRef.current === 0 ? 'export' : 'cacheCopy';
+          fallbackStepRef.current = (fallbackStepRef.current + 1) as 1 | 2;
+
+          setLoadingStageLabel(
+            nextStage === 'export' ? 'Preparing video…' : 'Caching video for playback…'
+          );
+
+          const fallbackUri = await onRequestFallbackUri(nextStage);
+          if (fallbackUri && fallbackUri !== activeUriRef.current) {
+            const loaded = await loadIntoPlayer(
+              fallbackUri,
+              nextStage === 'export' ? 'Opening video…' : 'Opening cached video…'
+            );
+            if (loaded) {
+              return;
+            }
+          }
+        }
+
+        setLoadingStageLabel(null);
+        setFailedMessage(
+          reason || 'Unable to play video — check iCloud connection or tap Fullscreen/Retry'
+        );
+      } finally {
+        isAdvancingStageRef.current = false;
+      }
+    },
+    [onRequestFallbackUri, loadIntoPlayer]
+  );
+
+  // Initial explicit async load when the card mounts with its primary URI
+  useEffect(() => {
+    let cancelled = false;
+    fallbackStepRef.current = 0;
+    userPausedRef.current = false;
+
+    const start = async () => {
+      const ok = await loadIntoPlayer(uri, 'Loading video…');
+      if (!ok && !cancelled) {
+        await advanceFallbackStage('Could not open primary video source');
+      }
+    };
+
+    void start();
+    return () => {
+      cancelled = true;
+    };
+  }, [uri, loadIntoPlayer, advanceFallbackStage]);
+
+  // React to player status transitions
   useEffect(() => {
     if (status === 'readyToPlay') {
-      const clearTimer = setTimeout(() => {
+      const timer = setTimeout(() => {
+        setLoadingStageLabel(null);
         setFailedMessage(null);
       }, 0);
       if (isActive && autoPlay && !userPausedRef.current && !player.playing) {
         player.play();
       }
-      return () => clearTimeout(clearTimer);
+      return () => clearTimeout(timer);
     }
-  }, [status, isActive, autoPlay, player]);
+
+    if (status === 'error') {
+      const timer = setTimeout(() => {
+        void advanceFallbackStage(statusError?.message);
+      }, 0);
+      return () => clearTimeout(timer);
+    }
+  }, [status, statusError, isActive, autoPlay, player, advanceFallbackStage]);
 
   // Pause immediately when card is no longer active
   useEffect(() => {
@@ -72,51 +168,6 @@ export function VideoCardPlayer({
       player.play();
     }
   }, [isActive, autoPlay, status, player]);
-
-  // Automatic fallback for Slo-Mo / trimmed iOS AVComposition videos when ph:// cannot play directly
-  useEffect(() => {
-    if (status !== 'error') {
-      return;
-    }
-
-    let cancelled = false;
-    const recover = async () => {
-      if (onRequestFallbackUri && !triedFallbackRef.current) {
-        triedFallbackRef.current = true;
-        setIsRecoveringFallback(true);
-        setFailedMessage(null);
-        try {
-          const fallbackUri = await onRequestFallbackUri();
-          if (cancelled) return;
-          if (fallbackUri && fallbackUri !== activeUriRef.current) {
-            activeUriRef.current = fallbackUri;
-            await player.replaceAsync(fallbackUri);
-            if (!cancelled && isActive && autoPlay && !userPausedRef.current) {
-              player.play();
-            }
-            return;
-          }
-        } catch {
-          // Fall through to error message below
-        } finally {
-          if (!cancelled) {
-            setIsRecoveringFallback(false);
-          }
-        }
-      }
-
-      if (!cancelled) {
-        setFailedMessage(
-          statusError?.message || 'Unable to load video — may require iCloud connection'
-        );
-      }
-    };
-
-    void recover();
-    return () => {
-      cancelled = true;
-    };
-  }, [status, statusError, onRequestFallbackUri, player, isActive, autoPlay]);
 
   useEffect(() => {
     const sub = player.addListener('timeUpdate', (payload) => {
@@ -132,7 +183,7 @@ export function VideoCardPlayer({
   }, [player, fallbackDuration]);
 
   const togglePlay = () => {
-    if (status === 'loading' || isRecoveringFallback) {
+    if (loadingStageLabel) {
       return;
     }
     if (player.playing) {
@@ -150,22 +201,27 @@ export function VideoCardPlayer({
     Reflect.set(player, 'muted', nextMuted);
   };
 
+  const handleFullscreen = () => {
+    void videoViewRef.current?.enterFullscreen();
+  };
+
   const handleRetry = () => {
-    setFailedMessage(null);
+    fallbackStepRef.current = 0;
     userPausedRef.current = false;
-    void player.replaceAsync(activeUriRef.current).then(() => {
-      if (isActive && autoPlay) {
-        player.play();
+    void loadIntoPlayer(uri, 'Retrying video…').then((ok) => {
+      if (!ok) {
+        void advanceFallbackStage('Retry failed');
       }
     });
   };
 
   const totalDuration = player.duration > 0 ? player.duration : fallbackDuration;
-  const isLoading = status === 'loading' || isRecoveringFallback;
+  const isLoading = Boolean(loadingStageLabel) || status === 'loading';
 
   return (
     <View style={styles.container}>
       <VideoView
+        ref={videoViewRef}
         player={player}
         style={styles.video}
         contentFit="contain"
@@ -183,9 +239,7 @@ export function VideoCardPlayer({
         {isLoading ? (
           <View style={styles.loadingPill}>
             <ActivityIndicator size="small" color={COLORS.white} />
-            <Text style={styles.loadingText}>
-              {isRecoveringFallback ? 'Preparing edited video…' : 'Loading video…'}
-            </Text>
+            <Text style={styles.loadingText}>{loadingStageLabel ?? 'Loading video…'}</Text>
           </View>
         ) : failedMessage ? null : !isPlaying ? (
           <View style={styles.centerPlayCircle}>
@@ -198,7 +252,7 @@ export function VideoCardPlayer({
       {failedMessage && !isLoading && (
         <View style={styles.errorBanner}>
           <Ionicons name="warning-outline" size={16} color={COLORS.undo} />
-          <Text style={styles.errorText} numberOfLines={2}>
+          <Text style={styles.errorText} numberOfLines={3}>
             {failedMessage}
           </Text>
           <Pressable style={styles.retryBtn} onPress={handleRetry}>
@@ -207,20 +261,32 @@ export function VideoCardPlayer({
         </View>
       )}
 
-      {/* Top-right mute toggle */}
-      <Pressable
-        style={styles.muteButton}
-        onPress={toggleMute}
-        hitSlop={10}
-        accessibilityRole="button"
-        accessibilityLabel={muted ? 'Unmute video' : 'Mute video'}
-      >
-        <Ionicons
-          name={muted ? 'volume-mute' : 'volume-high'}
-          size={18}
-          color={COLORS.white}
-        />
-      </Pressable>
+      {/* Top-right controls: Mute + Native Fullscreen */}
+      <View style={styles.topRightControls}>
+        <Pressable
+          style={styles.controlCircle}
+          onPress={toggleMute}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={muted ? 'Unmute video' : 'Mute video'}
+        >
+          <Ionicons
+            name={muted ? 'volume-mute' : 'volume-high'}
+            size={18}
+            color={COLORS.white}
+          />
+        </Pressable>
+
+        <Pressable
+          style={styles.controlCircle}
+          onPress={handleFullscreen}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="Open fullscreen video player"
+        >
+          <Ionicons name="expand-outline" size={17} color={COLORS.white} />
+        </Pressable>
+      </View>
 
       {/* Subtle playback progress bar & timer */}
       <View style={styles.progressContainer} pointerEvents="none">
@@ -248,6 +314,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.black,
   },
   video: {
+    flex: 1,
     width: '100%',
     height: '100%',
   },
@@ -293,13 +360,13 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 16,
     right: 16,
-    top: '44%',
+    top: '42%',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     padding: 12,
     borderRadius: RADIUS.md,
-    backgroundColor: 'rgba(9, 12, 18, 0.90)',
+    backgroundColor: 'rgba(9, 12, 18, 0.92)',
     borderWidth: 1,
     borderColor: 'rgba(245, 158, 11, 0.45)',
     zIndex: 12,
@@ -321,10 +388,15 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '800',
   },
-  muteButton: {
+  topRightControls: {
     position: 'absolute',
     top: 14,
     right: 14,
+    flexDirection: 'row',
+    gap: 8,
+    zIndex: 10,
+  },
+  controlCircle: {
     width: 38,
     height: 38,
     borderRadius: 19,
@@ -333,7 +405,6 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255, 255, 255, 0.16)',
     justifyContent: 'center',
     alignItems: 'center',
-    zIndex: 10,
   },
   progressContainer: {
     position: 'absolute',

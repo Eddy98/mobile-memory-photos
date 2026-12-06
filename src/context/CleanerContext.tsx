@@ -34,7 +34,9 @@ import {
   prefetchUpcomingThumbnails,
   requestLibraryPermission,
   resolveAssetForViewing,
+  resolveLocalFileUri,
   resolveVideoPlaybackFallbackUri,
+  setAssetFavoriteStatus,
   subscribeToNativeDownloadProgress,
 } from '../services/mediaLibraryService';
 import { loadPersistedState, savePersistedState } from '../services/storageService';
@@ -73,7 +75,12 @@ export interface CleanerContextValue {
   confirmBatchDelete: () => Promise<BatchDeleteOutcome>;
   ensureAssetLoaded: (asset: MediaAsset, forceNetwork?: boolean) => Promise<void>;
   ensureThumbnailLoaded: (asset: MediaAsset) => Promise<void>;
-  requestFallbackVideoUri: (asset: MediaAsset) => Promise<string | null>;
+  requestFallbackVideoUri: (
+    asset: MediaAsset,
+    stage?: 'export' | 'cacheCopy'
+  ) => Promise<string | null>;
+  getLocalFileUri: (asset: MediaAsset) => Promise<string | null>;
+  toggleAssetFavorite: (asset: MediaAsset) => Promise<boolean>;
   setSortMode: (mode: SortMode) => void;
   setMediaFilter: (filter: MediaFilter) => void;
   reshuffleDeck: () => void;
@@ -112,6 +119,16 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
   const isHydratedRef = useRef(false);
   const inflightThumbnailsRef = useRef<Set<string>>(new Set());
   const inflightMediaRef = useRef<Set<string>>(new Set());
+  const downloadStatesRef = useRef<Record<string, AssetDownloadState>>({});
+  const thumbnailUrisRef = useRef<Record<string, string>>({});
+
+  useEffect(() => {
+    downloadStatesRef.current = downloadStates;
+  }, [downloadStates]);
+
+  useEffect(() => {
+    thumbnailUrisRef.current = thumbnailUris;
+  }, [thumbnailUris]);
 
   // Subscribe to real-time iOS PhotoKit iCloud download progress events
   useEffect(() => {
@@ -254,7 +271,7 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
 
   const ensureThumbnailLoaded = useCallback(
     async (asset: MediaAsset) => {
-      if (thumbnailUris[asset.id] || inflightThumbnailsRef.current.has(asset.id)) {
+      if (thumbnailUrisRef.current[asset.id] || inflightThumbnailsRef.current.has(asset.id)) {
         return;
       }
       inflightThumbnailsRef.current.add(asset.id);
@@ -267,12 +284,12 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
         inflightThumbnailsRef.current.delete(asset.id);
       }
     },
-    [backend, thumbnailUris]
+    [backend]
   );
 
   const ensureAssetLoaded = useCallback(
     async (asset: MediaAsset, forceNetwork = false) => {
-      const existing = downloadStates[asset.id];
+      const existing = downloadStatesRef.current[asset.id];
       if (
         !forceNetwork &&
         (existing?.status === 'ready' || inflightMediaRef.current.has(asset.id))
@@ -345,12 +362,15 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
         inflightMediaRef.current.delete(asset.id);
       }
     },
-    [backend, downloadStates, ensureThumbnailLoaded, preferences.downloadICloudOnCellular]
+    [backend, ensureThumbnailLoaded, preferences.downloadICloudOnCellular]
   );
 
   const requestFallbackVideoUri = useCallback(
-    async (asset: MediaAsset): Promise<string | null> => {
-      const uri = await resolveVideoPlaybackFallbackUri(backend, asset);
+    async (
+      asset: MediaAsset,
+      stage: 'export' | 'cacheCopy' = 'export'
+    ): Promise<string | null> => {
+      const uri = await resolveVideoPlaybackFallbackUri(backend, asset, stage);
       if (uri) {
         setDownloadStates((prev) => ({
           ...prev,
@@ -362,6 +382,33 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
         }));
       }
       return uri;
+    },
+    [backend]
+  );
+
+  const getLocalFileUri = useCallback(
+    async (asset: MediaAsset): Promise<string | null> => {
+      const existing = downloadStatesRef.current[asset.id]?.resolvedUri;
+      if (existing && existing.startsWith('file://')) {
+        return existing;
+      }
+      return await resolveLocalFileUri(backend, asset);
+    },
+    [backend]
+  );
+
+  const toggleAssetFavorite = useCallback(
+    async (asset: MediaAsset): Promise<boolean> => {
+      const nextFav = !asset.isFavorite;
+      const ok = await setAssetFavoriteStatus(backend, asset, nextFav);
+      if (ok) {
+        setAllAssets((prev) =>
+          prev.map((item) =>
+            item.id === asset.id ? { ...item, isFavorite: nextFav } : item
+          )
+        );
+      }
+      return ok;
     },
     [backend]
   );
@@ -664,6 +711,8 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       ensureAssetLoaded,
       ensureThumbnailLoaded,
       requestFallbackVideoUri,
+      getLocalFileUri,
+      toggleAssetFavorite,
       setSortMode,
       setMediaFilter,
       reshuffleDeck,
@@ -704,6 +753,8 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       ensureAssetLoaded,
       ensureThumbnailLoaded,
       requestFallbackVideoUri,
+      getLocalFileUri,
+      toggleAssetFavorite,
       setSortMode,
       setMediaFilter,
       reshuffleDeck,

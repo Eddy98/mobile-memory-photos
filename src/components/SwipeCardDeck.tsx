@@ -19,6 +19,7 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { AssetDownloadState, MediaAsset } from '../types/media';
 import { COLORS, RADIUS } from '../theme/colors';
 import { MediaCardContent } from './MediaCardContent';
+import { VideoFallbackStage } from './VideoCardPlayer';
 
 export interface SwipeCardDeckRef {
   swipeLeft: () => void;
@@ -36,7 +37,10 @@ interface SwipeCardDeckProps {
   onSwipeRight: (asset: MediaAsset) => void;
   onRetryDownload: (asset: MediaAsset) => void;
   onOpenPanorama: (asset: MediaAsset) => void;
-  onRequestFallbackVideoUri?: (asset: MediaAsset) => Promise<string | null>;
+  onRequestFallbackVideoUri?: (
+    asset: MediaAsset,
+    stage: VideoFallbackStage
+  ) => Promise<string | null>;
 }
 
 const SWIPE_VELOCITY_THRESHOLD = 650;
@@ -268,7 +272,7 @@ export const SwipeCardDeck = forwardRef<SwipeCardDeckRef, SwipeCardDeckProps>(
               onOpenPanorama={() => onOpenPanorama(topCard)}
               onRequestFallbackVideoUri={
                 onRequestFallbackVideoUri
-                  ? () => onRequestFallbackVideoUri(topCard)
+                  ? (stage) => onRequestFallbackVideoUri(topCard, stage)
                   : undefined
               }
             />

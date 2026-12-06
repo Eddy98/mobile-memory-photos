@@ -55,6 +55,8 @@ export default function HomeSwipeScreen() {
     undoLastSwipe,
     ensureAssetLoaded,
     requestFallbackVideoUri,
+    getLocalFileUri,
+    toggleAssetFavorite,
     setSortMode,
     setMediaFilter,
     reshuffleDeck,
@@ -480,6 +482,8 @@ export default function HomeSwipeScreen() {
         asset={currentCard}
         visible={detailsVisible}
         onClose={() => setDetailsVisible(false)}
+        onResolveLocalUri={getLocalFileUri}
+        onToggleFavorite={toggleAssetFavorite}
       />
 
       <PanoramaViewer

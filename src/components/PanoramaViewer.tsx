@@ -333,13 +333,13 @@ export function PanoramaViewer({
         <Pressable
           style={styles.toolChip}
           onPress={async () => {
-            const res = await openInPhotosApp();
+            const res = await openInPhotosApp(asset.filename);
             if (!res.opened && res.message) {
               setPhotosNote(res.message);
             }
           }}
           accessibilityRole="button"
-          accessibilityLabel="Open panorama in Photos app"
+          accessibilityLabel="Copy filename and open Photos app"
         >
           <Ionicons name="open-outline" size={14} color={COLORS.textPrimary} />
           <Text style={styles.toolChipText}>Photos</Text>

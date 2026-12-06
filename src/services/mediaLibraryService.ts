@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import * as MediaLibrary from 'expo-media-library';
+import { Directory, File, Paths } from 'expo-file-system';
 import {
   addDownloadProgressListener,
   getPhotoCleanerNativeModule,
@@ -369,22 +370,117 @@ export async function resolveAssetForViewing(
   };
 }
 
+const VIDEO_CACHE_SUBDIR = 'swipeclean-video-cache';
+
+function safeCacheFilename(assetId: string, originalFilename: string): string {
+  const hash = Array.from(assetId).reduce(
+    (acc, ch) => ((acc * 31) ^ ch.charCodeAt(0)) >>> 0,
+    2166136261
+  );
+  const extMatch = originalFilename.match(/\.[a-zA-Z0-9]+$/);
+  const ext = extMatch ? extMatch[0].toLowerCase() : '.mov';
+  return `vid_${hash.toString(16)}${ext}`;
+}
+
 /**
- * Fallback video URI export for iOS Expo Go when `ph://` cannot be played directly by
- * expo-video (e.g., edited, trimmed, or slow-motion AVComposition videos).
+ * Resolves a local `file://` URI for an asset (used for native Quick Look / Share
+ * and Stage 2 video fallback).
+ */
+export async function resolveLocalFileUri(
+  backend: MediaBackendMode,
+  asset: MediaAsset
+): Promise<string | null> {
+  if (backend === 'demo') {
+    return null;
+  }
+  if (backend === 'native-ios') {
+    const native = getPhotoCleanerNativeModule();
+    if (!native) return null;
+    try {
+      const res = await native.resolveMediaForViewingAsync(asset.id, true, 4096);
+      return res.uri;
+    } catch {
+      return null;
+    }
+  }
+  if (backend === 'expo-media-library') {
+    try {
+      const handle = new MediaLibrary.Asset(asset.id);
+      return await handle.getUri();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Fallback video URI resolvers for iOS Expo Go:
+ * - stage 'export': calls `MediaLibrary.Asset.getUri()` (exports AVComposition Slo-Mo/edited
+ *   videos and resolves direct file URLs).
+ * - stage 'cacheCopy': copies the resolved file into Expo Go's own writable `Paths.cache`
+ *   sandbox directory so AVPlayer always has guaranteed read permission.
  */
 export async function resolveVideoPlaybackFallbackUri(
   backend: MediaBackendMode,
-  asset: MediaAsset
+  asset: MediaAsset,
+  stage: 'export' | 'cacheCopy' = 'export'
 ): Promise<string | null> {
   if (backend !== 'expo-media-library' || asset.mediaType !== 'video') {
     return null;
   }
+
   try {
     const handle = new MediaLibrary.Asset(asset.id);
-    return await handle.getUri();
+    const fileUri = await handle.getUri();
+    if (!fileUri) {
+      return null;
+    }
+
+    if (stage === 'export') {
+      return fileUri;
+    }
+
+    // Stage 'cacheCopy': copy into app's own sandbox cache directory
+    if (Platform.OS === 'web' || !fileUri.startsWith('file://')) {
+      return fileUri;
+    }
+
+    const cacheDir = new Directory(Paths.cache, VIDEO_CACHE_SUBDIR);
+    if (!cacheDir.exists) {
+      cacheDir.create({ intermediates: true, idempotent: true });
+    }
+
+    const destFile = new File(cacheDir, safeCacheFilename(asset.id, asset.filename));
+    if (destFile.exists) {
+      return destFile.uri;
+    }
+
+    const sourceFile = new File(fileUri);
+    await sourceFile.copy(destFile);
+    return destFile.uri;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Toggles Apple Photos favorite status for an asset (works in Expo Go SDK 58 & native iOS).
+ */
+export async function setAssetFavoriteStatus(
+  backend: MediaBackendMode,
+  asset: MediaAsset,
+  isFavorite: boolean
+): Promise<boolean> {
+  if (backend === 'demo') {
+    return true;
+  }
+  try {
+    const handle = new MediaLibrary.Asset(asset.id);
+    await handle.setFavorite(isFavorite);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -453,6 +549,16 @@ export async function clearTemporaryMediaCache(backend: MediaBackendMode): Promi
   if (backend === 'native-ios') {
     try {
       await getPhotoCleanerNativeModule()?.clearTempCacheAsync();
+    } catch {
+      // Non-fatal
+    }
+  }
+  if (Platform.OS !== 'web') {
+    try {
+      const cacheDir = new Directory(Paths.cache, VIDEO_CACHE_SUBDIR);
+      if (cacheDir.exists) {
+        cacheDir.delete();
+      }
     } catch {
       // Non-fatal
     }
