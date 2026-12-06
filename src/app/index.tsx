@@ -54,6 +54,7 @@ export default function HomeSwipeScreen() {
     swipeRight,
     undoLastSwipe,
     ensureAssetLoaded,
+    requestFallbackVideoUri,
     setSortMode,
     setMediaFilter,
     reshuffleDeck,
@@ -300,6 +301,7 @@ export default function HomeSwipeScreen() {
               triggerHaptic('selection', preferences.hapticsEnabled);
               setPanoramaAsset(asset);
             }}
+            onRequestFallbackVideoUri={requestFallbackVideoUri}
           />
         ) : (
           <View style={styles.emptyCard}>

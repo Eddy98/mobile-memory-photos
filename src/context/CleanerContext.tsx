@@ -34,6 +34,7 @@ import {
   prefetchUpcomingThumbnails,
   requestLibraryPermission,
   resolveAssetForViewing,
+  resolveVideoPlaybackFallbackUri,
   subscribeToNativeDownloadProgress,
 } from '../services/mediaLibraryService';
 import { loadPersistedState, savePersistedState } from '../services/storageService';
@@ -72,6 +73,7 @@ export interface CleanerContextValue {
   confirmBatchDelete: () => Promise<BatchDeleteOutcome>;
   ensureAssetLoaded: (asset: MediaAsset, forceNetwork?: boolean) => Promise<void>;
   ensureThumbnailLoaded: (asset: MediaAsset) => Promise<void>;
+  requestFallbackVideoUri: (asset: MediaAsset) => Promise<string | null>;
   setSortMode: (mode: SortMode) => void;
   setMediaFilter: (filter: MediaFilter) => void;
   reshuffleDeck: () => void;
@@ -344,6 +346,24 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [backend, downloadStates, ensureThumbnailLoaded, preferences.downloadICloudOnCellular]
+  );
+
+  const requestFallbackVideoUri = useCallback(
+    async (asset: MediaAsset): Promise<string | null> => {
+      const uri = await resolveVideoPlaybackFallbackUri(backend, asset);
+      if (uri) {
+        setDownloadStates((prev) => ({
+          ...prev,
+          [asset.id]: {
+            status: 'ready',
+            progress: 1,
+            resolvedUri: uri,
+          },
+        }));
+      }
+      return uri;
+    },
+    [backend]
   );
 
   // Automatically load the front card & prefetch upcoming thumbnails for silky-smooth swiping
@@ -643,6 +663,7 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       confirmBatchDelete,
       ensureAssetLoaded,
       ensureThumbnailLoaded,
+      requestFallbackVideoUri,
       setSortMode,
       setMediaFilter,
       reshuffleDeck,
@@ -682,6 +703,7 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       confirmBatchDelete,
       ensureAssetLoaded,
       ensureThumbnailLoaded,
+      requestFallbackVideoUri,
       setSortMode,
       setMediaFilter,
       reshuffleDeck,

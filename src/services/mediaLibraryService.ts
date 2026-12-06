@@ -175,6 +175,28 @@ export async function openLimitedAccessPicker(backend: MediaBackendMode): Promis
   }
 }
 
+/**
+ * Normalizes timestamps from expo-media-library (iOS SDK 58 AssetMapper returns ms,
+ * while older/other bridges may return seconds).
+ */
+export function normalizeTimestampMs(raw: number | null | undefined): number {
+  if (!raw || !Number.isFinite(raw) || raw <= 0) {
+    return Date.now();
+  }
+  return raw > 1e11 ? raw : raw * 1000;
+}
+
+/**
+ * Normalizes video duration from expo-media-library SDK 58 (iOS AssetMapper & Android
+ * MediaStore both return milliseconds) into seconds.
+ */
+export function normalizeMediaLibraryDurationSeconds(raw: number | null | undefined): number {
+  if (!raw || !Number.isFinite(raw) || raw <= 0) {
+    return 0;
+  }
+  return raw / 1000;
+}
+
 export async function fetchAllLibraryAssets(
   backend: MediaBackendMode,
   onProgress?: (loaded: number, total: number) => void
@@ -222,10 +244,10 @@ export async function fetchAllLibraryAssets(
       const isVideo = item.mediaType === MediaLibrary.MediaType.VIDEO;
       const width = item.width ?? 0;
       const height = item.height ?? 0;
-      const duration = item.duration ?? 0;
-      const creationMs = item.creationTime ? item.creationTime * 1000 : Date.now();
+      const duration = isVideo ? normalizeMediaLibraryDurationSeconds(item.duration) : 0;
+      const creationMs = normalizeTimestampMs(item.creationTime);
       const modificationMs = item.modificationTime
-        ? item.modificationTime * 1000
+        ? normalizeTimestampMs(item.modificationTime)
         : creationMs;
 
       return {
@@ -266,6 +288,11 @@ export async function getAssetThumbnailUri(
     return await native.getThumbnailUriAsync(asset.id, targetSize, targetSize);
   }
   if (backend === 'expo-media-library') {
+    // Never call Asset.getUri() on videos for thumbnails — it exports/downloads full .MOV files
+    // and <Image> cannot render .MOV files.
+    if (asset.mediaType === 'video') {
+      return null;
+    }
     try {
       const handle = new MediaLibrary.Asset(asset.id);
       return await handle.getUri();
@@ -314,7 +341,25 @@ export async function resolveAssetForViewing(
     return await native.resolveMediaForViewingAsync(asset.id, allowNetworkAccess, maxDim);
   }
 
-  // Expo Go fallback via expo-media-library SDK 58
+  // Expo Go / expo-media-library SDK 58:
+  // On iOS, pass `ph://...` directly to expo-video for regular videos so expo-video's
+  // native URL+MediaLibraryAssets loader unlocks the PhotoKit sandbox permission token
+  // and handles iCloud downloads automatically. (Asset.getUri()'s file:///var/mobile/Media/DCIM
+  // URL loses its sandbox security scope once UriExtractor returns!)
+  // For Slo-Mo (AVComposition), Asset.getUri() exports a sandbox-readable .mov in tmp.
+  if (
+    Platform.OS === 'ios' &&
+    asset.mediaType === 'video' &&
+    asset.id.startsWith('ph://') &&
+    !asset.subtypes.includes('slomo')
+  ) {
+    return {
+      uri: asset.id,
+      isInCloud: false,
+      fromCache: false,
+    };
+  }
+
   const handle = new MediaLibrary.Asset(asset.id);
   const uri = await handle.getUri();
   return {
@@ -322,6 +367,25 @@ export async function resolveAssetForViewing(
     isInCloud: false,
     fromCache: false,
   };
+}
+
+/**
+ * Fallback video URI export for iOS Expo Go when `ph://` cannot be played directly by
+ * expo-video (e.g., edited, trimmed, or slow-motion AVComposition videos).
+ */
+export async function resolveVideoPlaybackFallbackUri(
+  backend: MediaBackendMode,
+  asset: MediaAsset
+): Promise<string | null> {
+  if (backend !== 'expo-media-library' || asset.mediaType !== 'video') {
+    return null;
+  }
+  try {
+    const handle = new MediaLibrary.Asset(asset.id);
+    return await handle.getUri();
+  } catch {
+    return null;
+  }
 }
 
 export function cancelAssetDownload(backend: MediaBackendMode, assetId: string): void {

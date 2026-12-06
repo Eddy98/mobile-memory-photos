@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useEvent } from 'expo';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { Ionicons } from '@expo/vector-icons';
@@ -12,6 +12,7 @@ interface VideoCardPlayerProps {
   autoPlay: boolean;
   defaultMuted: boolean;
   fallbackDuration: number;
+  onRequestFallbackUri?: () => Promise<string | null>;
 }
 
 export function VideoCardPlayer({
@@ -20,10 +21,17 @@ export function VideoCardPlayer({
   autoPlay,
   defaultMuted,
   fallbackDuration,
+  onRequestFallbackUri,
 }: VideoCardPlayerProps) {
   const [muted, setMuted] = useState(defaultMuted);
   const [progress, setProgress] = useState(0);
   const [currentSec, setCurrentSec] = useState(0);
+  const [isRecoveringFallback, setIsRecoveringFallback] = useState(false);
+  const [failedMessage, setFailedMessage] = useState<string | null>(null);
+
+  const activeUriRef = useRef(uri);
+  const triedFallbackRef = useRef(false);
+  const userPausedRef = useRef(false);
 
   const player = useVideoPlayer(uri, (instance) => {
     instance.loop = true;
@@ -38,15 +46,77 @@ export function VideoCardPlayer({
     isPlaying: player.playing,
   });
 
+  const { status, error: statusError } = useEvent(player, 'statusChange', {
+    status: player.status,
+    error: undefined,
+  });
+
+  // Start playback reliably once async ph:// or iCloud source transitions to readyToPlay
   useEffect(() => {
-    if (isActive) {
-      if (autoPlay) {
+    if (status === 'readyToPlay') {
+      const clearTimer = setTimeout(() => {
+        setFailedMessage(null);
+      }, 0);
+      if (isActive && autoPlay && !userPausedRef.current && !player.playing) {
         player.play();
       }
-    } else {
-      player.pause();
+      return () => clearTimeout(clearTimer);
     }
-  }, [isActive, autoPlay, player]);
+  }, [status, isActive, autoPlay, player]);
+
+  // Pause immediately when card is no longer active
+  useEffect(() => {
+    if (!isActive) {
+      player.pause();
+    } else if (autoPlay && !userPausedRef.current && status === 'readyToPlay') {
+      player.play();
+    }
+  }, [isActive, autoPlay, status, player]);
+
+  // Automatic fallback for Slo-Mo / trimmed iOS AVComposition videos when ph:// cannot play directly
+  useEffect(() => {
+    if (status !== 'error') {
+      return;
+    }
+
+    let cancelled = false;
+    const recover = async () => {
+      if (onRequestFallbackUri && !triedFallbackRef.current) {
+        triedFallbackRef.current = true;
+        setIsRecoveringFallback(true);
+        setFailedMessage(null);
+        try {
+          const fallbackUri = await onRequestFallbackUri();
+          if (cancelled) return;
+          if (fallbackUri && fallbackUri !== activeUriRef.current) {
+            activeUriRef.current = fallbackUri;
+            await player.replaceAsync(fallbackUri);
+            if (!cancelled && isActive && autoPlay && !userPausedRef.current) {
+              player.play();
+            }
+            return;
+          }
+        } catch {
+          // Fall through to error message below
+        } finally {
+          if (!cancelled) {
+            setIsRecoveringFallback(false);
+          }
+        }
+      }
+
+      if (!cancelled) {
+        setFailedMessage(
+          statusError?.message || 'Unable to load video — may require iCloud connection'
+        );
+      }
+    };
+
+    void recover();
+    return () => {
+      cancelled = true;
+    };
+  }, [status, statusError, onRequestFallbackUri, player, isActive, autoPlay]);
 
   useEffect(() => {
     const sub = player.addListener('timeUpdate', (payload) => {
@@ -62,9 +132,14 @@ export function VideoCardPlayer({
   }, [player, fallbackDuration]);
 
   const togglePlay = () => {
+    if (status === 'loading' || isRecoveringFallback) {
+      return;
+    }
     if (player.playing) {
+      userPausedRef.current = true;
       player.pause();
     } else {
+      userPausedRef.current = false;
       player.play();
     }
   };
@@ -75,7 +150,18 @@ export function VideoCardPlayer({
     Reflect.set(player, 'muted', nextMuted);
   };
 
+  const handleRetry = () => {
+    setFailedMessage(null);
+    userPausedRef.current = false;
+    void player.replaceAsync(activeUriRef.current).then(() => {
+      if (isActive && autoPlay) {
+        player.play();
+      }
+    });
+  };
+
   const totalDuration = player.duration > 0 ? player.duration : fallbackDuration;
+  const isLoading = status === 'loading' || isRecoveringFallback;
 
   return (
     <View style={styles.container}>
@@ -94,12 +180,32 @@ export function VideoCardPlayer({
         accessibilityRole="button"
         accessibilityLabel={isPlaying ? 'Pause video' : 'Play video'}
       >
-        {!isPlaying && (
+        {isLoading ? (
+          <View style={styles.loadingPill}>
+            <ActivityIndicator size="small" color={COLORS.white} />
+            <Text style={styles.loadingText}>
+              {isRecoveringFallback ? 'Preparing edited video…' : 'Loading video…'}
+            </Text>
+          </View>
+        ) : failedMessage ? null : !isPlaying ? (
           <View style={styles.centerPlayCircle}>
             <Ionicons name="play" size={32} color={COLORS.white} style={styles.playIconShift} />
           </View>
-        )}
+        ) : null}
       </Pressable>
+
+      {/* Error recovery banner */}
+      {failedMessage && !isLoading && (
+        <View style={styles.errorBanner}>
+          <Ionicons name="warning-outline" size={16} color={COLORS.undo} />
+          <Text style={styles.errorText} numberOfLines={2}>
+            {failedMessage}
+          </Text>
+          <Pressable style={styles.retryBtn} onPress={handleRetry}>
+            <Text style={styles.retryBtnText}>Retry</Text>
+          </Pressable>
+        </View>
+      )}
 
       {/* Top-right mute toggle */}
       <Pressable
@@ -154,6 +260,22 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
+  loadingPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: RADIUS.pill,
+    backgroundColor: 'rgba(9, 12, 18, 0.78)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.18)',
+  },
+  loadingText: {
+    color: COLORS.textPrimary,
+    fontSize: 13,
+    fontWeight: '600',
+  },
   centerPlayCircle: {
     width: 68,
     height: 68,
@@ -166,6 +288,38 @@ const styles = StyleSheet.create({
   },
   playIconShift: {
     marginLeft: 3,
+  },
+  errorBanner: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    top: '44%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 12,
+    borderRadius: RADIUS.md,
+    backgroundColor: 'rgba(9, 12, 18, 0.90)',
+    borderWidth: 1,
+    borderColor: 'rgba(245, 158, 11, 0.45)',
+    zIndex: 12,
+  },
+  errorText: {
+    flex: 1,
+    color: '#FEF3C7',
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  retryBtn: {
+    backgroundColor: COLORS.undo,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: RADIUS.pill,
+  },
+  retryBtnText: {
+    color: COLORS.black,
+    fontSize: 12,
+    fontWeight: '800',
   },
   muteButton: {
     position: 'absolute',

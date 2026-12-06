@@ -194,7 +194,18 @@ export default function TrashReviewScreen() {
                         />
                       ) : (
                         <View style={styles.tilePlaceholder}>
-                          <Ionicons name="image-outline" size={22} color={COLORS.textMuted} />
+                          <Ionicons
+                            name={item.mediaType === 'video' ? 'videocam' : 'image-outline'}
+                            size={24}
+                            color={
+                              item.mediaType === 'video' ? COLORS.video : COLORS.textMuted
+                            }
+                          />
+                          {item.mediaType === 'video' && (
+                            <Text style={styles.tileVideoName} numberOfLines={1}>
+                              {item.filename}
+                            </Text>
+                          )}
                         </View>
                       )}
 
@@ -472,6 +483,13 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
+    paddingHorizontal: 6,
+    gap: 4,
+  },
+  tileVideoName: {
+    color: COLORS.textSecondary,
+    fontSize: 9.5,
+    fontWeight: '600',
   },
   restoreBadgeBtn: {
     position: 'absolute',

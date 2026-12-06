@@ -19,6 +19,7 @@ interface MediaCardContentProps {
   isPreviouslyReviewed: boolean;
   onRetryDownload?: () => void;
   onOpenPanorama?: () => void;
+  onRequestFallbackVideoUri?: () => Promise<string | null>;
 }
 
 export function MediaCardContent({
@@ -31,6 +32,7 @@ export function MediaCardContent({
   isPreviouslyReviewed,
   onRetryDownload,
   onOpenPanorama,
+  onRequestFallbackVideoUri,
 }: MediaCardContentProps) {
   const isVideo = asset.mediaType === 'video';
   const isPano = isPanoramaAsset(asset);
@@ -54,12 +56,13 @@ export function MediaCardContent({
       {/* Background media layer — prioritizes showing 100% of the full picture with zero cropping */}
       {canPlayVideo && resolvedUri ? (
         <VideoCardPlayer
-          key={`${asset.id}-${resolvedUri}`}
+          key={asset.id}
           uri={resolvedUri}
           isActive={isActive}
           autoPlay={autoPlayVideos}
           defaultMuted={videosMutedByDefault}
           fallbackDuration={asset.duration}
+          onRequestFallbackUri={onRequestFallbackVideoUri}
         />
       ) : imageUri ? (
         <View style={styles.fullMediaStage}>
