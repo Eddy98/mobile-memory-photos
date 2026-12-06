@@ -10,11 +10,7 @@ import {
   formatResolution,
 } from '../utils/format';
 import { isPanoramaAsset } from '../utils/mediaHelpers';
-import {
-  getPhotosSearchTerm,
-  openInPhotosApp,
-  shareLocalMediaFile,
-} from '../utils/photosApp';
+import { shareLocalMediaFile } from '../utils/photosApp';
 
 interface AssetDetailsModalProps {
   asset: MediaAsset | null;
@@ -39,7 +35,6 @@ export function AssetDetailsModal({
   }
 
   const isPano = isPanoramaAsset(asset);
-  const searchTerm = getPhotosSearchTerm(asset.filename);
 
   const rows: { label: string; value: string; icon: keyof typeof Ionicons.glyphMap }[] = [
     { label: 'Filename', value: asset.filename, icon: 'document-outline' },
@@ -128,14 +123,6 @@ export function AssetDetailsModal({
     }
   };
 
-  const handleCopyAndOpenPhotos = async () => {
-    setFeedback(null);
-    const result = await openInPhotosApp(asset.filename);
-    if (!result.opened && result.message) {
-      setFeedback(result.message);
-    }
-  };
-
   const handleClose = () => {
     setFeedback(null);
     onClose();
@@ -213,25 +200,6 @@ export function AssetDetailsModal({
               </Pressable>
             )}
           </View>
-
-          {/* Copy Filename + Open Apple Photos */}
-          <Pressable
-            style={styles.openPhotosAction}
-            onPress={() => void handleCopyAndOpenPhotos()}
-            accessibilityRole="button"
-            accessibilityLabel={`Copy ${searchTerm} and open Photos app`}
-          >
-            <Ionicons name="copy-outline" size={16} color={COLORS.white} />
-            <Text style={styles.openPhotosText} numberOfLines={1}>
-              Copy “{searchTerm}” & Open Photos
-            </Text>
-            <Ionicons name="open-outline" size={15} color="rgba(255,255,255,0.8)" />
-          </Pressable>
-
-          <Text style={styles.openPhotosHint}>
-            Apple iOS doesn’t let apps jump directly to one photo in Photos — tap Search → Paste
-            in Photos to jump straight to “{searchTerm}”.
-          </Text>
 
           {feedback && (
             <View style={styles.feedbackPill}>
@@ -355,30 +323,6 @@ const styles = StyleSheet.create({
     color: COLORS.textPrimary,
     fontSize: 13.5,
     fontWeight: '700',
-  },
-  openPhotosAction: {
-    marginTop: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: COLORS.accent,
-    borderRadius: RADIUS.md,
-    paddingVertical: 13,
-    paddingHorizontal: 14,
-  },
-  openPhotosText: {
-    color: COLORS.white,
-    fontSize: 13.5,
-    fontWeight: '700',
-    flexShrink: 1,
-  },
-  openPhotosHint: {
-    marginTop: 7,
-    color: COLORS.textMuted,
-    fontSize: 11.5,
-    textAlign: 'center',
-    lineHeight: 16,
   },
   feedbackPill: {
     marginTop: 10,

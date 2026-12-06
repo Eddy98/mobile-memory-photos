@@ -15,7 +15,6 @@ import { MediaAsset } from '../types/media';
 import { COLORS, RADIUS, SPACING } from '../theme/colors';
 import { formatAssetDate, formatBytes, formatResolution } from '../utils/format';
 import { getAspectRatio, getPanoramaOrientation } from '../utils/mediaHelpers';
-import { openInPhotosApp } from '../utils/photosApp';
 
 interface PanoramaViewerProps {
   asset: MediaAsset | null;
@@ -41,7 +40,6 @@ export function PanoramaViewer({
   const [zoomed, setZoomed] = useState(false);
   const [autoPanning, setAutoPanning] = useState(false);
   const [scrollFraction, setScrollFraction] = useState(0);
-  const [photosNote, setPhotosNote] = useState<string | null>(null);
 
   const scrollPosRef = useRef(0);
   const maxScrollRef = useRef(1);
@@ -89,7 +87,6 @@ export function PanoramaViewer({
       setZoomed(false);
       setAutoPanning(false);
       setScrollFraction(0);
-      setPhotosNote(null);
       scrollPosRef.current = 0;
       directionRef.current = 1;
       scrollRef.current?.scrollTo({ x: 0, y: 0, animated: false });
@@ -329,24 +326,7 @@ export function PanoramaViewer({
             </Pressable>
           </>
         )}
-
-        <Pressable
-          style={styles.toolChip}
-          onPress={async () => {
-            const res = await openInPhotosApp(asset.filename);
-            if (!res.opened && res.message) {
-              setPhotosNote(res.message);
-            }
-          }}
-          accessibilityRole="button"
-          accessibilityLabel="Copy filename and open Photos app"
-        >
-          <Ionicons name="open-outline" size={14} color={COLORS.textPrimary} />
-          <Text style={styles.toolChipText}>Photos</Text>
-        </Pressable>
       </View>
-
-      {photosNote && <Text style={styles.photosNote}>{photosNote}</Text>}
 
       {/* Direct Decision Dock (Trash or Keep right from the Panorama Viewer) */}
       <View style={styles.decisionBar}>
@@ -562,11 +542,6 @@ const styles = StyleSheet.create({
     color: COLORS.textPrimary,
     fontSize: 12.5,
     fontWeight: '700',
-  },
-  photosNote: {
-    marginTop: 4,
-    color: COLORS.textMuted,
-    fontSize: 11.5,
   },
   decisionBar: {
     width: '100%',

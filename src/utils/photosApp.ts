@@ -1,5 +1,4 @@
 import { Linking, Platform, Share } from 'react-native';
-import * as Clipboard from 'expo-clipboard';
 import * as Sharing from 'expo-sharing';
 import { Directory, File, Paths } from 'expo-file-system';
 
@@ -7,44 +6,18 @@ const SHARE_STAGING_SUBDIR = 'swipeclean-share';
 
 export interface OpenPhotosResult {
   opened: boolean;
-  copiedSearchTerm?: string;
   message?: string;
 }
 
 /**
- * Strips the file extension (e.g. `IMG_4821.HEIC` -> `IMG_4821`) so it matches
- * Apple Photos' built-in search bar reliably.
+ * Opens the native iOS Photos app using `photos-redirect://` (used from the post-deletion
+ * screen so the user can open Photos -> Utilities -> Recently Deleted).
  */
-export function getPhotosSearchTerm(filename: string): string {
-  const trimmed = filename.trim();
-  const dotIndex = trimmed.lastIndexOf('.');
-  return dotIndex > 0 ? trimmed.slice(0, dotIndex) : trimmed;
-}
-
-/**
- * Opens the native iOS Photos app using `photos-redirect://`.
- * Optionally copies the photo's filename to the clipboard first so the user can
- * paste it directly into Photos Search (Apple iOS does not expose a public URL
- * scheme to deep-link to a specific PHAsset).
- */
-export async function openInPhotosApp(filename?: string): Promise<OpenPhotosResult> {
-  const searchTerm = filename ? getPhotosSearchTerm(filename) : undefined;
-
-  if (searchTerm) {
-    try {
-      await Clipboard.setStringAsync(searchTerm);
-    } catch {
-      // Non-fatal if clipboard access is unavailable
-    }
-  }
-
+export async function openInPhotosApp(): Promise<OpenPhotosResult> {
   if (Platform.OS === 'web') {
     return {
       opened: false,
-      copiedSearchTerm: searchTerm,
-      message: searchTerm
-        ? `Copied "${searchTerm}". Opening the Photos app is available on iPhone.`
-        : 'Opening the Photos app is available on iPhone.',
+      message: 'Opening the Photos app is available on iPhone.',
     };
   }
 
@@ -55,11 +28,10 @@ export async function openInPhotosApp(filename?: string): Promise<OpenPhotosResu
 
   try {
     await Linking.openURL(url);
-    return { opened: true, copiedSearchTerm: searchTerm };
+    return { opened: true };
   } catch {
     return {
       opened: false,
-      copiedSearchTerm: searchTerm,
       message: 'Unable to open the Photos app on this device.',
     };
   }
@@ -98,8 +70,6 @@ export async function shareLocalMediaFile(
     };
   }
 
-  // Stage a readable copy in our cache folder with the original human filename
-  // (required by ExpoSharing's `FileSystemUtilities.isReadableFile` sandbox check on iOS).
   let shareUri = localFileUri;
   let stagedFile: File | null = null;
   try {
@@ -120,7 +90,6 @@ export async function shareLocalMediaFile(
     shareUri = targetFile.uri;
     stagedFile = targetFile;
   } catch {
-    // If copy wasn't needed or failed, attempt sharing the original URI directly
     shareUri = localFileUri;
   }
 
@@ -149,7 +118,6 @@ export async function shareLocalMediaFile(
       message: 'Unable to open the Share Sheet for this item.',
     };
   } finally {
-    // Clean up temporary share copy once the Share Sheet closes
     if (stagedFile && stagedFile.exists) {
       try {
         stagedFile.delete();
