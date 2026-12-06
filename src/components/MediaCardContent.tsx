@@ -1,5 +1,6 @@
 import React from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { SharedValue } from 'react-native-reanimated';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
@@ -7,11 +8,19 @@ import { AssetDownloadState, MediaAsset } from '../types/media';
 import { COLORS, RADIUS } from '../theme/colors';
 import { formatAssetDate, formatBytes, formatDuration } from '../utils/format';
 import { isPanoramaAsset } from '../utils/mediaHelpers';
-import { VideoCardPlayer, VideoFallbackStage } from './VideoCardPlayer';
+import {
+  VideoCardPlayer,
+  VideoFallbackStage,
+  VideoPlaybackSnapshot,
+  VideoResumeState,
+} from './VideoCardPlayer';
 
 interface MediaCardContentProps {
   asset: MediaAsset;
   isActive: boolean;
+  isVideoFullscreenOpen?: boolean;
+  videoResumeState?: VideoResumeState | null;
+  gestureLock?: SharedValue<boolean>;
   thumbnailUri?: string;
   downloadState?: AssetDownloadState;
   autoPlayVideos: boolean;
@@ -19,6 +28,7 @@ interface MediaCardContentProps {
   isPreviouslyReviewed: boolean;
   onRetryDownload?: () => void;
   onOpenPanorama?: () => void;
+  onOpenFullscreenVideo?: (snapshot: VideoPlaybackSnapshot) => void;
   onRequestFallbackVideoUri?: (stage: VideoFallbackStage) => Promise<string | null>;
   onImageLoadError?: () => void;
 }
@@ -26,6 +36,9 @@ interface MediaCardContentProps {
 export const MediaCardContent = React.memo(function MediaCardContent({
   asset,
   isActive,
+  isVideoFullscreenOpen = false,
+  videoResumeState,
+  gestureLock,
   thumbnailUri,
   downloadState,
   autoPlayVideos,
@@ -33,6 +46,7 @@ export const MediaCardContent = React.memo(function MediaCardContent({
   isPreviouslyReviewed,
   onRetryDownload,
   onOpenPanorama,
+  onOpenFullscreenVideo,
   onRequestFallbackVideoUri,
   onImageLoadError,
 }: MediaCardContentProps) {
@@ -65,11 +79,16 @@ export const MediaCardContent = React.memo(function MediaCardContent({
       {canPlayVideo && playableVideoUri ? (
         <VideoCardPlayer
           key={asset.id}
+          assetId={asset.id}
           uri={playableVideoUri}
           isActive={isActive}
+          isFullscreenOpen={isVideoFullscreenOpen}
           autoPlay={autoPlayVideos}
           defaultMuted={videosMutedByDefault}
           fallbackDuration={asset.duration}
+          gestureLock={gestureLock}
+          resumeState={videoResumeState}
+          onOpenFullscreen={onOpenFullscreenVideo}
           onRequestFallbackUri={onRequestFallbackVideoUri}
         />
       ) : imageUri ? (

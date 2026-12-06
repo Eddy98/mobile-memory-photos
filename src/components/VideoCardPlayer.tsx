@@ -1,56 +1,90 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { SharedValue } from 'react-native-reanimated';
 import { useEvent } from 'expo';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, RADIUS } from '../theme/colors';
-import { formatDuration } from '../utils/format';
+import { VideoScrubberBar } from './VideoScrubberBar';
 
 export type VideoFallbackStage = 'export' | 'cacheCopy';
 
+export interface VideoPlaybackSnapshot {
+  currentTime: number;
+  muted: boolean;
+}
+
+export interface VideoResumeState {
+  assetId: string;
+  time: number;
+  muted: boolean;
+  nonce: number;
+}
+
 interface VideoCardPlayerProps {
+  assetId: string;
   uri: string;
   isActive: boolean;
+  isFullscreenOpen?: boolean;
   autoPlay: boolean;
   defaultMuted: boolean;
   fallbackDuration: number;
+  gestureLock?: SharedValue<boolean>;
+  resumeState?: VideoResumeState | null;
+  onOpenFullscreen?: (snapshot: VideoPlaybackSnapshot) => void;
   onRequestFallbackUri?: (stage: VideoFallbackStage) => Promise<string | null>;
 }
 
 export function VideoCardPlayer({
+  assetId,
   uri,
   isActive,
+  isFullscreenOpen = false,
   autoPlay,
   defaultMuted,
   fallbackDuration,
+  gestureLock,
+  resumeState,
+  onOpenFullscreen,
   onRequestFallbackUri,
 }: VideoCardPlayerProps) {
-  const videoViewRef = useRef<VideoView>(null);
-
   const [muted, setMuted] = useState(defaultMuted);
-  const [progress, setProgress] = useState(0);
   const [currentSec, setCurrentSec] = useState(0);
   const [loadingStageLabel, setLoadingStageLabel] = useState<string | null>('Loading video…');
   const [failedMessage, setFailedMessage] = useState<string | null>(null);
+
+  const effectivelyActive = isActive && !isFullscreenOpen;
 
   const activeUriRef = useRef(uri);
   const fallbackStepRef = useRef<0 | 1 | 2>(0);
   const isAdvancingStageRef = useRef(false);
   const userPausedRef = useRef(false);
-  const isActiveRef = useRef(isActive);
+  const wasPlayingBeforeScrubRef = useRef(false);
+  const isActiveRef = useRef(effectivelyActive);
   const autoPlayRef = useRef(autoPlay);
+  const currentSecRef = useRef(0);
+  const mutedRef = useRef(defaultMuted);
+  const appliedResumeNonceRef = useRef<number>(0);
 
   useEffect(() => {
-    isActiveRef.current = isActive;
+    isActiveRef.current = effectivelyActive;
     autoPlayRef.current = autoPlay;
-  }, [isActive, autoPlay]);
+  }, [effectivelyActive, autoPlay]);
+
+  useEffect(() => {
+    currentSecRef.current = currentSec;
+  }, [currentSec]);
+
+  useEffect(() => {
+    mutedRef.current = muted;
+  }, [muted]);
 
   // Initialize with `null` so we explicitly await `replaceAsync` (the official expo-video
   // pattern for async `ph://` PhotoKit URLs — avoids unobserved Swift init Task drops).
   const player = useVideoPlayer(null, (instance) => {
     instance.loop = true;
     instance.muted = defaultMuted;
-    instance.timeUpdateEventInterval = 0.25;
+    instance.timeUpdateEventInterval = 0.2;
   });
 
   const { isPlaying } = useEvent(player, 'playingChange', {
@@ -111,7 +145,7 @@ export function VideoCardPlayer({
 
         setLoadingStageLabel(null);
         setFailedMessage(
-          reason || 'Unable to play video — check iCloud connection or tap Fullscreen/Retry'
+          reason || 'Unable to play video — check iCloud connection or tap Retry'
         );
       } finally {
         isAdvancingStageRef.current = false;
@@ -146,7 +180,7 @@ export function VideoCardPlayer({
         setLoadingStageLabel(null);
         setFailedMessage(null);
       }, 0);
-      if (isActive && autoPlay && !userPausedRef.current && !player.playing) {
+      if (effectivelyActive && autoPlay && !userPausedRef.current && !player.playing) {
         player.play();
       }
       return () => clearTimeout(timer);
@@ -158,31 +192,52 @@ export function VideoCardPlayer({
       }, 0);
       return () => clearTimeout(timer);
     }
-  }, [status, statusError, isActive, autoPlay, player, advanceFallbackStage]);
+  }, [status, statusError, effectivelyActive, autoPlay, player, advanceFallbackStage]);
 
-  // Pause immediately when card is no longer active
+  // Pause immediately when card is inactive OR while our fullscreen viewer is open
   useEffect(() => {
-    if (!isActive) {
+    if (!effectivelyActive) {
       player.pause();
     } else if (autoPlay && !userPausedRef.current && status === 'readyToPlay') {
       player.play();
     }
-  }, [isActive, autoPlay, status, player]);
+  }, [effectivelyActive, autoPlay, status, player]);
+
+  // Sync playback position & mute state when returning from VideoFullscreenViewer
+  useEffect(() => {
+    if (
+      !resumeState ||
+      resumeState.assetId !== assetId ||
+      resumeState.nonce === appliedResumeNonceRef.current
+    ) {
+      return;
+    }
+    appliedResumeNonceRef.current = resumeState.nonce;
+    const timer = setTimeout(() => {
+      setMuted(resumeState.muted);
+      setCurrentSec(resumeState.time);
+      try {
+        Reflect.set(player, 'muted', resumeState.muted);
+        Reflect.set(player, 'currentTime', resumeState.time);
+      } catch {
+        // Non-fatal
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [resumeState, assetId, player]);
 
   useEffect(() => {
     const sub = player.addListener('timeUpdate', (payload) => {
-      const total = player.duration > 0 ? player.duration : fallbackDuration;
       setCurrentSec(payload.currentTime);
-      if (total > 0) {
-        setProgress(Math.max(0, Math.min(1, payload.currentTime / total)));
-      }
     });
     return () => {
       sub.remove();
     };
-  }, [player, fallbackDuration]);
+  }, [player]);
 
-  const togglePlay = () => {
+  const totalDuration = player.duration > 0 ? player.duration : fallbackDuration;
+
+  const togglePlay = useCallback(() => {
     if (loadingStageLabel) {
       return;
     }
@@ -193,19 +248,88 @@ export function VideoCardPlayer({
       userPausedRef.current = false;
       player.play();
     }
-  };
+  }, [loadingStageLabel, player]);
 
-  const toggleMute = () => {
-    const nextMuted = !muted;
+  const toggleMute = useCallback(() => {
+    const nextMuted = !mutedRef.current;
     setMuted(nextMuted);
     Reflect.set(player, 'muted', nextMuted);
-  };
+  }, [player]);
 
-  const handleFullscreen = () => {
-    void videoViewRef.current?.enterFullscreen();
-  };
+  const handleFullscreen = useCallback(() => {
+    try {
+      player.pause();
+    } catch {
+      // Non-fatal
+    }
+    onOpenFullscreen?.({
+      currentTime: currentSecRef.current,
+      muted: mutedRef.current,
+    });
+  }, [player, onOpenFullscreen]);
 
-  const handleRetry = () => {
+  const handleSeekStart = useCallback(() => {
+    wasPlayingBeforeScrubRef.current = player.playing;
+    if (player.playing) {
+      player.pause();
+    }
+    try {
+      Reflect.set(player, 'scrubbingModeOptions', { scrubbingModeEnabled: true });
+      Reflect.set(player, 'seekTolerance', { toleranceBefore: 0.2, toleranceAfter: 0.2 });
+    } catch {
+      // Unsupported on Web
+    }
+  }, [player]);
+
+  const handleSeekChange = useCallback(
+    (seconds: number) => {
+      const clamped =
+        totalDuration > 0 ? Math.max(0, Math.min(totalDuration, seconds)) : Math.max(0, seconds);
+      setCurrentSec(clamped);
+      try {
+        Reflect.set(player, 'currentTime', clamped);
+      } catch {
+        // Non-fatal
+      }
+    },
+    [player, totalDuration]
+  );
+
+  const handleSeekEnd = useCallback(
+    (seconds: number) => {
+      const clamped =
+        totalDuration > 0 ? Math.max(0, Math.min(totalDuration, seconds)) : Math.max(0, seconds);
+      try {
+        Reflect.set(player, 'scrubbingModeOptions', { scrubbingModeEnabled: false });
+        Reflect.set(player, 'seekTolerance', { toleranceBefore: 0, toleranceAfter: 0 });
+        Reflect.set(player, 'currentTime', clamped);
+      } catch {
+        // Non-fatal
+      }
+      if (wasPlayingBeforeScrubRef.current && isActiveRef.current && !userPausedRef.current) {
+        player.play();
+      }
+    },
+    [player, totalDuration]
+  );
+
+  const handleSkipBy = useCallback(
+    (delta: number) => {
+      const next =
+        totalDuration > 0
+          ? Math.max(0, Math.min(totalDuration, currentSecRef.current + delta))
+          : Math.max(0, currentSecRef.current + delta);
+      setCurrentSec(next);
+      try {
+        Reflect.set(player, 'currentTime', next);
+      } catch {
+        // Non-fatal
+      }
+    },
+    [player, totalDuration]
+  );
+
+  const handleRetry = useCallback(() => {
     fallbackStepRef.current = 0;
     userPausedRef.current = false;
     void loadIntoPlayer(uri, 'Retrying video…').then((ok) => {
@@ -213,19 +337,18 @@ export function VideoCardPlayer({
         void advanceFallbackStage('Retry failed');
       }
     });
-  };
+  }, [uri, loadIntoPlayer, advanceFallbackStage]);
 
-  const totalDuration = player.duration > 0 ? player.duration : fallbackDuration;
   const isLoading = Boolean(loadingStageLabel) || status === 'loading';
 
   return (
     <View style={styles.container}>
       <VideoView
-        ref={videoViewRef}
         player={player}
         style={styles.video}
         contentFit="contain"
         nativeControls={false}
+        fullscreenOptions={{ enable: false }}
         playsInline
       />
 
@@ -261,7 +384,7 @@ export function VideoCardPlayer({
         </View>
       )}
 
-      {/* Top-right controls: Mute + Native Fullscreen */}
+      {/* Top-right controls: Mute + Safe In-Tree Fullscreen Viewer */}
       <View style={styles.topRightControls}>
         <Pressable
           style={styles.controlCircle}
@@ -277,28 +400,34 @@ export function VideoCardPlayer({
           />
         </Pressable>
 
-        <Pressable
-          style={styles.controlCircle}
-          onPress={handleFullscreen}
-          hitSlop={8}
-          accessibilityRole="button"
-          accessibilityLabel="Open fullscreen video player"
-        >
-          <Ionicons name="expand-outline" size={17} color={COLORS.white} />
-        </Pressable>
+        {onOpenFullscreen && (
+          <Pressable
+            style={styles.controlCircle}
+            onPress={handleFullscreen}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Open fullscreen video player"
+          >
+            <Ionicons name="expand-outline" size={17} color={COLORS.white} />
+          </Pressable>
+        )}
       </View>
 
-      {/* Subtle playback progress bar & timer */}
-      <View style={styles.progressContainer} pointerEvents="none">
-        <View style={styles.timePill}>
-          <Ionicons name={isPlaying ? 'pause' : 'play'} size={10} color={COLORS.white} />
-          <Text style={styles.timeText}>
-            {formatDuration(currentSec)} / {formatDuration(totalDuration)}
-          </Text>
-        </View>
-        <View style={styles.progressTrack}>
-          <View style={[styles.progressFill, { width: `${Math.round(progress * 100)}%` }]} />
-        </View>
+      {/* Interactive Scrubbing Timeline & Quick Skip Controls */}
+      <View style={styles.scrubberContainer}>
+        <VideoScrubberBar
+          currentTime={currentSec}
+          duration={totalDuration}
+          isPlaying={isPlaying}
+          disabled={isLoading || Boolean(failedMessage)}
+          compact
+          gestureLock={gestureLock}
+          onSeekStart={handleSeekStart}
+          onSeekChange={handleSeekChange}
+          onSeekEnd={handleSeekEnd}
+          onTogglePlay={togglePlay}
+          onSkipBy={handleSkipBy}
+        />
       </View>
     </View>
   );
@@ -394,7 +523,7 @@ const styles = StyleSheet.create({
     right: 14,
     flexDirection: 'row',
     gap: 8,
-    zIndex: 10,
+    zIndex: 20,
   },
   controlCircle: {
     width: 38,
@@ -406,38 +535,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
-  progressContainer: {
+  scrubberContainer: {
     position: 'absolute',
-    left: 16,
-    right: 16,
-    bottom: 92,
-    gap: 6,
-  },
-  timePill: {
-    alignSelf: 'flex-start',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: 'rgba(9, 12, 18, 0.68)',
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: RADIUS.pill,
-  },
-  timeText: {
-    color: COLORS.textPrimary,
-    fontSize: 11,
-    fontWeight: '600',
-    fontVariant: ['tabular-nums'],
-  },
-  progressTrack: {
-    height: 3,
-    borderRadius: 2,
-    backgroundColor: 'rgba(255, 255, 255, 0.22)',
-    overflow: 'hidden',
-  },
-  progressFill: {
-    height: '100%',
-    backgroundColor: COLORS.white,
-    borderRadius: 2,
+    left: 14,
+    right: 14,
+    bottom: 78,
+    zIndex: 20,
   },
 });

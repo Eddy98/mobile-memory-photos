@@ -23,7 +23,11 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { AssetDownloadState, MediaAsset } from '../types/media';
 import { COLORS, RADIUS } from '../theme/colors';
 import { MediaCardContent } from './MediaCardContent';
-import { VideoFallbackStage } from './VideoCardPlayer';
+import {
+  VideoFallbackStage,
+  VideoPlaybackSnapshot,
+  VideoResumeState,
+} from './VideoCardPlayer';
 
 export interface SwipeCardDeckRef {
   swipeLeft: () => void;
@@ -37,10 +41,13 @@ interface SwipeCardDeckProps {
   thumbnailUris: Record<string, string>;
   autoPlayVideos: boolean;
   videosMutedByDefault: boolean;
+  isVideoFullscreenOpen?: boolean;
+  videoResumeState?: VideoResumeState | null;
   onSwipeLeft: (asset: MediaAsset) => void;
   onSwipeRight: (asset: MediaAsset) => void;
   onRetryDownload: (asset: MediaAsset) => void;
   onOpenPanorama: (asset: MediaAsset) => void;
+  onOpenFullscreenVideo?: (asset: MediaAsset, snapshot: VideoPlaybackSnapshot) => void;
   onRequestFallbackVideoUri?: (
     asset: MediaAsset,
     stage: VideoFallbackStage
@@ -158,6 +165,8 @@ interface DeckCardItemProps {
   swipeThreshold: number;
   topDragProgress: SharedValue<number>;
   isPreviouslyReviewed: boolean;
+  isVideoFullscreenOpen?: boolean;
+  videoResumeState?: VideoResumeState | null;
   thumbnailUri?: string;
   downloadState?: AssetDownloadState;
   autoPlayVideos: boolean;
@@ -170,6 +179,7 @@ interface DeckCardItemProps {
   ) => void;
   onRetryDownload: (asset: MediaAsset) => void;
   onOpenPanorama: (asset: MediaAsset) => void;
+  onOpenFullscreenVideo?: (asset: MediaAsset, snapshot: VideoPlaybackSnapshot) => void;
   onRequestFallbackVideoUri?: (
     asset: MediaAsset,
     stage: VideoFallbackStage
@@ -185,6 +195,8 @@ const DeckCardItem = React.memo(function DeckCardItem({
   swipeThreshold,
   topDragProgress,
   isPreviouslyReviewed,
+  isVideoFullscreenOpen = false,
+  videoResumeState,
   thumbnailUri,
   downloadState,
   autoPlayVideos,
@@ -192,6 +204,7 @@ const DeckCardItem = React.memo(function DeckCardItem({
   onReleaseSwipe,
   onRetryDownload,
   onOpenPanorama,
+  onOpenFullscreenVideo,
   onRequestFallbackVideoUri,
   onImageLoadError,
 }: DeckCardItemProps) {
@@ -200,11 +213,15 @@ const DeckCardItem = React.memo(function DeckCardItem({
   const translateY = useSharedValue(0);
   const promoScale = useSharedValue(stackIndex === 0 ? 1 : 0.94);
   const promoOffsetY = useSharedValue(stackIndex === 0 ? 0 : 14);
+  const scrubLocked = useSharedValue(false);
+  const gestureBlockedByScrub = useSharedValue(false);
 
   // Smoothly settle scale/offset when promoted from stackIndex 1 -> 0 while staying 100% interactive
   useLayoutEffect(() => {
     translateX.set(0);
     translateY.set(0);
+    scrubLocked.set(false);
+    gestureBlockedByScrub.set(false);
     if (stackIndex === 0) {
       promoScale.set(withSpring(1, { damping: 22, stiffness: 340 }));
       promoOffsetY.set(withSpring(0, { damping: 22, stiffness: 340 }));
@@ -212,7 +229,7 @@ const DeckCardItem = React.memo(function DeckCardItem({
       promoScale.set(0.94);
       promoOffsetY.set(14);
     }
-  }, [stackIndex, translateX, translateY, promoScale, promoOffsetY]);
+  }, [stackIndex, translateX, translateY, scrubLocked, gestureBlockedByScrub, promoScale, promoOffsetY]);
 
   const emitImmediateSwipe = useCallback(
     (direction: 'left' | 'right', releaseX: number, releaseY: number) => {
@@ -224,12 +241,26 @@ const DeckCardItem = React.memo(function DeckCardItem({
   const panGesture = Gesture.Pan()
     .enabled(isTop)
     .activeOffsetX([-8, 8])
+    .onBegin(() => {
+      gestureBlockedByScrub.set(scrubLocked.value);
+    })
     .onUpdate((event) => {
+      if (scrubLocked.value || gestureBlockedByScrub.value) {
+        gestureBlockedByScrub.set(true);
+        return;
+      }
       translateX.set(event.translationX);
       translateY.set(event.translationY * 0.32);
       topDragProgress.set(Math.min(1, Math.abs(event.translationX) / 150));
     })
     .onEnd((event) => {
+      if (scrubLocked.value || gestureBlockedByScrub.value) {
+        gestureBlockedByScrub.set(false);
+        topDragProgress.set(0);
+        translateX.set(0);
+        translateY.set(0);
+        return;
+      }
       const shouldSwipeRight =
         event.translationX > swipeThreshold ||
         event.velocityX > SWIPE_VELOCITY_THRESHOLD;
@@ -256,6 +287,9 @@ const DeckCardItem = React.memo(function DeckCardItem({
         translateX.set(withSpring(0, { damping: 18, stiffness: 260 }));
         translateY.set(withSpring(0, { damping: 18, stiffness: 260 }));
       }
+    })
+    .onFinalize(() => {
+      gestureBlockedByScrub.set(false);
     });
 
   const animatedCardStyle = useAnimatedStyle(() => {
@@ -360,6 +394,10 @@ const DeckCardItem = React.memo(function DeckCardItem({
 
   const handleRetry = useCallback(() => onRetryDownload(asset), [onRetryDownload, asset]);
   const handlePano = useCallback(() => onOpenPanorama(asset), [onOpenPanorama, asset]);
+  const handleOpenFullscreen = useCallback(
+    (snapshot: VideoPlaybackSnapshot) => onOpenFullscreenVideo?.(asset, snapshot),
+    [onOpenFullscreenVideo, asset]
+  );
   const handleImageError = useCallback(
     () => onImageLoadError?.(asset),
     [onImageLoadError, asset]
@@ -386,6 +424,9 @@ const DeckCardItem = React.memo(function DeckCardItem({
         <MediaCardContent
           asset={asset}
           isActive={isTop}
+          isVideoFullscreenOpen={isVideoFullscreenOpen}
+          videoResumeState={videoResumeState}
+          gestureLock={scrubLocked}
           thumbnailUri={thumbnailUri}
           downloadState={downloadState}
           autoPlayVideos={autoPlayVideos}
@@ -393,6 +434,7 @@ const DeckCardItem = React.memo(function DeckCardItem({
           isPreviouslyReviewed={isPreviouslyReviewed}
           onRetryDownload={handleRetry}
           onOpenPanorama={handlePano}
+          onOpenFullscreenVideo={onOpenFullscreenVideo ? handleOpenFullscreen : undefined}
           onRequestFallbackVideoUri={onRequestFallbackVideoUri ? handleFallbackVideo : undefined}
           onImageLoadError={onImageLoadError ? handleImageError : undefined}
         />
@@ -435,10 +477,13 @@ export const SwipeCardDeck = forwardRef<SwipeCardDeckRef, SwipeCardDeckProps>(
       thumbnailUris,
       autoPlayVideos,
       videosMutedByDefault,
+      isVideoFullscreenOpen = false,
+      videoResumeState,
       onSwipeLeft,
       onSwipeRight,
       onRetryDownload,
       onOpenPanorama,
+      onOpenFullscreenVideo,
       onRequestFallbackVideoUri,
       onImageLoadError,
     },
@@ -551,6 +596,10 @@ export const SwipeCardDeck = forwardRef<SwipeCardDeckRef, SwipeCardDeckProps>(
             swipeThreshold={swipeThreshold}
             topDragProgress={topDragProgress}
             isPreviouslyReviewed={isAssetReviewed(item.id)}
+            isVideoFullscreenOpen={isVideoFullscreenOpen}
+            videoResumeState={
+              videoResumeState?.assetId === item.id ? videoResumeState : null
+            }
             thumbnailUri={thumbnailUris[item.id]}
             downloadState={downloadStates[item.id]}
             autoPlayVideos={autoPlayVideos}
@@ -558,6 +607,7 @@ export const SwipeCardDeck = forwardRef<SwipeCardDeckRef, SwipeCardDeckProps>(
             onReleaseSwipe={launchImmediateSwipe}
             onRetryDownload={onRetryDownload}
             onOpenPanorama={onOpenPanorama}
+            onOpenFullscreenVideo={onOpenFullscreenVideo}
             onRequestFallbackVideoUri={onRequestFallbackVideoUri}
             onImageLoadError={onImageLoadError}
           />

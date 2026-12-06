@@ -27,6 +27,8 @@ import { SortFilterSheet } from '../components/SortFilterSheet';
 import { AssetDetailsModal } from '../components/AssetDetailsModal';
 import { OnboardingView } from '../components/OnboardingView';
 import { PanoramaViewer } from '../components/PanoramaViewer';
+import { VideoFullscreenViewer } from '../components/VideoFullscreenViewer';
+import { VideoPlaybackSnapshot, VideoResumeState } from '../components/VideoCardPlayer';
 
 export default function HomeSwipeScreen() {
   const {
@@ -70,6 +72,13 @@ export default function HomeSwipeScreen() {
   const [sortSheetVisible, setSortSheetVisible] = useState(false);
   const [detailsVisible, setDetailsVisible] = useState(false);
   const [panoramaAsset, setPanoramaAsset] = useState<MediaAsset | null>(null);
+  const [fullscreenVideo, setFullscreenVideo] = useState<{
+    asset: MediaAsset;
+    initialTime: number;
+    initialMuted: boolean;
+  } | null>(null);
+  const [videoResumeState, setVideoResumeState] = useState<VideoResumeState | null>(null);
+  const fullscreenVideoIdRef = useRef<string | null>(null);
 
   const counterScale = useSharedValue(1);
   const counterAnimatedStyle = useAnimatedStyle(() => ({
@@ -125,13 +134,48 @@ export default function HomeSwipeScreen() {
     [preferences.hapticsEnabled]
   );
 
+  const handleOpenFullscreenVideo = useCallback(
+    (asset: MediaAsset, snapshot: VideoPlaybackSnapshot) => {
+      triggerHaptic('selection', preferences.hapticsEnabled);
+      fullscreenVideoIdRef.current = asset.id;
+      setFullscreenVideo({
+        asset,
+        initialTime: snapshot.currentTime,
+        initialMuted: snapshot.muted,
+      });
+    },
+    [preferences.hapticsEnabled]
+  );
+
+  const handleCloseFullscreenVideo = useCallback(
+    (resumeTime: number, muted: boolean) => {
+      const closingId = fullscreenVideoIdRef.current;
+      fullscreenVideoIdRef.current = null;
+      setFullscreenVideo(null);
+      if (closingId) {
+        setVideoResumeState({
+          assetId: closingId,
+          time: resumeTime,
+          muted,
+          nonce: Date.now(),
+        });
+      }
+    },
+    []
+  );
+
   // Keyboard shortcuts on Web for fast testing (Left = Trash, Right = Keep, Z/Backspace = Undo)
   useEffect(() => {
     if (Platform.OS !== 'web') {
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (sortSheetVisible || detailsVisible || Boolean(panoramaAsset)) {
+      if (
+        sortSheetVisible ||
+        detailsVisible ||
+        Boolean(panoramaAsset) ||
+        Boolean(fullscreenVideo)
+      ) {
         return;
       }
       if (event.key === 'ArrowLeft') {
@@ -147,7 +191,7 @@ export default function HomeSwipeScreen() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [sortSheetVisible, detailsVisible, panoramaAsset, handleUndo]);
+  }, [sortSheetVisible, detailsVisible, panoramaAsset, fullscreenVideo, handleUndo]);
 
   const filterCounts = useMemo(() => {
     const counts = {
@@ -333,10 +377,13 @@ export default function HomeSwipeScreen() {
             thumbnailUris={thumbnailUris}
             autoPlayVideos={preferences.autoPlayVideos}
             videosMutedByDefault={preferences.videosMutedByDefault}
+            isVideoFullscreenOpen={Boolean(fullscreenVideo)}
+            videoResumeState={videoResumeState}
             onSwipeLeft={handleSwipeLeft}
             onSwipeRight={handleSwipeRight}
             onRetryDownload={handleRetryDownload}
             onOpenPanorama={handleOpenPanorama}
+            onOpenFullscreenVideo={handleOpenFullscreenVideo}
             onRequestFallbackVideoUri={requestFallbackVideoUri}
             onImageLoadError={handleImageLoadError}
           />
@@ -537,6 +584,23 @@ export default function HomeSwipeScreen() {
         onClose={() => setPanoramaAsset(null)}
         onTrash={handleSwipeLeft}
         onKeep={handleSwipeRight}
+      />
+
+      <VideoFullscreenViewer
+        asset={fullscreenVideo?.asset ?? null}
+        videoUri={
+          fullscreenVideo
+            ? downloadStates[fullscreenVideo.asset.id]?.resolvedUri ||
+              fullscreenVideo.asset.videoUri ||
+              fullscreenVideo.asset.uri
+            : undefined
+        }
+        initialTime={fullscreenVideo?.initialTime ?? 0}
+        initialMuted={fullscreenVideo?.initialMuted ?? preferences.videosMutedByDefault}
+        onClose={handleCloseFullscreenVideo}
+        onTrash={handleSwipeLeft}
+        onKeep={handleSwipeRight}
+        onRequestFallbackUri={requestFallbackVideoUri}
       />
     </SafeAreaView>
   );
