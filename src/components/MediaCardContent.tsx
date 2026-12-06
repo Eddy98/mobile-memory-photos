@@ -6,6 +6,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { AssetDownloadState, MediaAsset } from '../types/media';
 import { COLORS, RADIUS } from '../theme/colors';
 import { formatAssetDate, formatBytes, formatDuration } from '../utils/format';
+import { isPanoramaAsset } from '../utils/mediaHelpers';
 import { VideoCardPlayer } from './VideoCardPlayer';
 
 interface MediaCardContentProps {
@@ -17,6 +18,7 @@ interface MediaCardContentProps {
   videosMutedByDefault: boolean;
   isPreviouslyReviewed: boolean;
   onRetryDownload?: () => void;
+  onOpenPanorama?: () => void;
 }
 
 export function MediaCardContent({
@@ -28,8 +30,10 @@ export function MediaCardContent({
   videosMutedByDefault,
   isPreviouslyReviewed,
   onRetryDownload,
+  onOpenPanorama,
 }: MediaCardContentProps) {
   const isVideo = asset.mediaType === 'video';
+  const isPano = isPanoramaAsset(asset);
   const resolvedUri = downloadState?.resolvedUri;
   const isDownloading = downloadState?.status === 'downloading';
   const isError = downloadState?.status === 'error';
@@ -39,14 +43,15 @@ export function MediaCardContent({
     ? thumbnailUri || asset.thumbnailUri || asset.uri
     : resolvedUri || thumbnailUri || asset.thumbnailUri || asset.uri;
 
-  const canPlayVideo = isVideo && isActive && downloadState?.status === 'ready' && Boolean(resolvedUri);
+  const canPlayVideo =
+    isVideo && isActive && downloadState?.status === 'ready' && Boolean(resolvedUri);
 
   const isLargeFile = asset.fileSize >= 25_000_000; // >= 25 MB highlight
   const is4K = asset.width >= 3840 || asset.height >= 3840;
 
   return (
     <View style={styles.card}>
-      {/* Background media layer */}
+      {/* Background media layer — prioritizes showing 100% of the full picture with zero cropping */}
       {canPlayVideo && resolvedUri ? (
         <VideoCardPlayer
           key={`${asset.id}-${resolvedUri}`}
@@ -57,13 +62,26 @@ export function MediaCardContent({
           fallbackDuration={asset.duration}
         />
       ) : imageUri ? (
-        <Image
-          source={{ uri: imageUri }}
-          placeholder={thumbnailUri ? { uri: thumbnailUri } : undefined}
-          contentFit="cover"
-          transition={200}
-          style={styles.mediaImage}
-        />
+        <View style={styles.fullMediaStage}>
+          {/* Subtle blurred ambient backdrop so full-frame landscape & panoramic photos feel cohesive */}
+          <Image
+            source={{ uri: thumbnailUri || imageUri }}
+            contentFit="cover"
+            blurRadius={30}
+            style={styles.ambientBackdrop}
+            pointerEvents="none"
+          />
+          <View style={styles.ambientDimmer} pointerEvents="none" />
+
+          {/* Crisp full-frame uncropped foreground photo */}
+          <Image
+            source={{ uri: imageUri }}
+            placeholder={thumbnailUri ? { uri: thumbnailUri } : undefined}
+            contentFit="contain"
+            transition={200}
+            style={styles.mediaImage}
+          />
+        </View>
       ) : (
         <View style={styles.placeholderBox}>
           <ActivityIndicator color={COLORS.textSecondary} size="large" />
@@ -87,6 +105,13 @@ export function MediaCardContent({
               {is4K ? '4K ' : ''}
               {formatDuration(asset.duration)}
             </Text>
+          </View>
+        )}
+
+        {isPano && (
+          <View style={[styles.badgePill, styles.panoPill]}>
+            <Ionicons name="scan-outline" size={12} color={COLORS.cloud} />
+            <Text style={[styles.badgeText, { color: '#E0F2FE' }]}>PANORAMA</Text>
           </View>
         )}
 
@@ -159,9 +184,23 @@ export function MediaCardContent({
         </Pressable>
       )}
 
-      {/* Bottom metadata scrim */}
+      {/* Floating Panorama Action Pill (opens full interactive pan & zoom viewer) */}
+      {isPano && isActive && onOpenPanorama && (
+        <Pressable
+          style={styles.panoActionPill}
+          onPress={onOpenPanorama}
+          accessibilityRole="button"
+          accessibilityLabel="Explore full panorama"
+        >
+          <Ionicons name="swap-horizontal" size={16} color={COLORS.white} />
+          <Text style={styles.panoActionText}>Pan Full Panorama</Text>
+          <Ionicons name="expand-outline" size={15} color="rgba(255,255,255,0.85)" />
+        </Pressable>
+      )}
+
+      {/* Compact bottom metadata scrim */}
       <LinearGradient
-        colors={['rgba(9, 12, 18, 0)', 'rgba(9, 12, 18, 0.72)', 'rgba(9, 12, 18, 0.94)']}
+        colors={['rgba(9, 12, 18, 0)', 'rgba(9, 12, 18, 0.76)', 'rgba(9, 12, 18, 0.94)']}
         style={styles.bottomGradient}
         pointerEvents="none"
       >
@@ -196,9 +235,34 @@ const styles = StyleSheet.create({
     flex: 1,
     borderRadius: RADIUS.lg,
     overflow: 'hidden',
-    backgroundColor: COLORS.surface,
+    backgroundColor: '#05070B',
     borderWidth: 1,
     borderColor: COLORS.border,
+  },
+  fullMediaStage: {
+    flex: 1,
+    width: '100%',
+    height: '100%',
+    position: 'relative',
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: '#05070B',
+  },
+  ambientBackdrop: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    opacity: 0.34,
+  },
+  ambientDimmer: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: 'rgba(5, 7, 11, 0.42)',
   },
   mediaImage: {
     width: '100%',
@@ -220,7 +284,7 @@ const styles = StyleSheet.create({
     top: 0,
     left: 0,
     right: 0,
-    height: 92,
+    height: 86,
   },
   topBadgesRow: {
     position: 'absolute',
@@ -245,6 +309,10 @@ const styles = StyleSheet.create({
   videoPill: {
     backgroundColor: 'rgba(126, 34, 206, 0.85)',
     borderColor: 'rgba(216, 180, 254, 0.35)',
+  },
+  panoPill: {
+    backgroundColor: 'rgba(14, 116, 144, 0.85)',
+    borderColor: 'rgba(56, 189, 248, 0.5)',
   },
   reviewedPill: {
     backgroundColor: 'rgba(6, 78, 59, 0.82)',
@@ -341,13 +409,33 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
   },
+  panoActionPill: {
+    position: 'absolute',
+    alignSelf: 'center',
+    bottom: 84,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: RADIUS.pill,
+    backgroundColor: 'rgba(15, 23, 42, 0.88)',
+    borderWidth: 1,
+    borderColor: 'rgba(56, 189, 248, 0.55)',
+    zIndex: 15,
+  },
+  panoActionText: {
+    color: COLORS.white,
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
   bottomGradient: {
     position: 'absolute',
     left: 0,
     right: 0,
     bottom: 0,
-    paddingTop: 42,
-    paddingBottom: 16,
+    paddingTop: 28,
+    paddingBottom: 14,
     paddingHorizontal: 16,
   },
   bottomMetaRow: {
@@ -362,7 +450,7 @@ const styles = StyleSheet.create({
   },
   dateTitle: {
     color: COLORS.textPrimary,
-    fontSize: 18,
+    fontSize: 17,
     fontWeight: '700',
     letterSpacing: -0.2,
   },

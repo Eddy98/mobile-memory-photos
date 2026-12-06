@@ -11,6 +11,7 @@ import {
   MediaAsset,
   MediaSubtype,
 } from '../types/media';
+import { isPanoramaAsset } from '../utils/mediaHelpers';
 
 export type MediaBackendMode = 'native-ios' | 'expo-media-library' | 'demo';
 
@@ -309,7 +310,8 @@ export async function resolveAssetForViewing(
     if (!native) {
       throw new Error('Native PhotoKit module unavailable.');
     }
-    return await native.resolveMediaForViewingAsync(asset.id, allowNetworkAccess, 2048);
+    const maxDim = isPanoramaAsset(asset) ? 4096 : 2048;
+    return await native.resolveMediaForViewingAsync(asset.id, allowNetworkAccess, maxDim);
   }
 
   // Expo Go fallback via expo-media-library SDK 58

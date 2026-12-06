@@ -143,9 +143,9 @@ export function createDemoAssets(): MediaAsset[] {
     },
     {
       id: 'demo-photo-icloud-alps',
-      uri: 'https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=1200&q=85',
+      uri: 'https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=2400&h=800&q=85',
       thumbnailUri:
-        'https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=200&q=35',
+        'https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=480&h=160&q=45',
       filename: 'IMG_7910.HEIC',
       mediaType: 'photo',
       subtypes: ['panorama'],

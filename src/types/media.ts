@@ -44,7 +44,13 @@ export interface MediaAsset {
 
 export type SortMode = 'newest' | 'oldest' | 'largest' | 'smallest' | 'shuffle';
 
-export type MediaFilter = 'all' | 'photos' | 'videos' | 'screenshots' | 'icloud';
+export type MediaFilter =
+  | 'all'
+  | 'photos'
+  | 'videos'
+  | 'panoramas'
+  | 'screenshots'
+  | 'icloud';
 
 export type SwipeDecision = 'keep' | 'delete';
 

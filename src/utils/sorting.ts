@@ -1,4 +1,5 @@
 import { MediaAsset, MediaFilter, SortMode } from '../types/media';
+import { isPanoramaAsset } from './mediaHelpers';
 
 export interface SortOptionMeta {
   id: SortMode;
@@ -56,6 +57,7 @@ export const FILTER_OPTIONS: FilterOptionMeta[] = [
   { id: 'all', label: 'All Media', icon: 'images-outline' },
   { id: 'photos', label: 'Photos', icon: 'image-outline' },
   { id: 'videos', label: 'Videos', icon: 'videocam-outline' },
+  { id: 'panoramas', label: 'Panoramas', icon: 'scan-outline' },
   { id: 'screenshots', label: 'Screenshots', icon: 'phone-portrait-outline' },
   { id: 'icloud', label: 'iCloud', icon: 'cloud-outline' },
 ];
@@ -103,6 +105,8 @@ export function matchesMediaFilter(asset: MediaAsset, filter: MediaFilter): bool
       return asset.mediaType === 'photo';
     case 'videos':
       return asset.mediaType === 'video';
+    case 'panoramas':
+      return isPanoramaAsset(asset);
     case 'screenshots':
       return asset.subtypes.includes('screenshot');
     case 'icloud':

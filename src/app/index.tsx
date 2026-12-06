@@ -26,6 +26,7 @@ import { SwipeCardDeck, SwipeCardDeckRef } from '../components/SwipeCardDeck';
 import { SortFilterSheet } from '../components/SortFilterSheet';
 import { AssetDetailsModal } from '../components/AssetDetailsModal';
 import { OnboardingView } from '../components/OnboardingView';
+import { PanoramaViewer } from '../components/PanoramaViewer';
 
 export default function HomeSwipeScreen() {
   const {
@@ -62,6 +63,7 @@ export default function HomeSwipeScreen() {
   const deckRef = useRef<SwipeCardDeckRef>(null);
   const [sortSheetVisible, setSortSheetVisible] = useState(false);
   const [detailsVisible, setDetailsVisible] = useState(false);
+  const [panoramaAsset, setPanoramaAsset] = useState<MediaAsset | null>(null);
 
   const counterScale = useSharedValue(1);
   const counterAnimatedStyle = useAnimatedStyle(() => ({
@@ -108,7 +110,7 @@ export default function HomeSwipeScreen() {
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (sortSheetVisible || detailsVisible) {
+      if (sortSheetVisible || detailsVisible || Boolean(panoramaAsset)) {
         return;
       }
       if (event.key === 'ArrowLeft') {
@@ -124,7 +126,7 @@ export default function HomeSwipeScreen() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [sortSheetVisible, detailsVisible, handleUndo]);
+  }, [sortSheetVisible, detailsVisible, panoramaAsset, handleUndo]);
 
   if (isHydrating) {
     return (
@@ -294,6 +296,10 @@ export default function HomeSwipeScreen() {
             onSwipeLeft={handleSwipeLeft}
             onSwipeRight={handleSwipeRight}
             onRetryDownload={(asset) => void ensureAssetLoaded(asset, true)}
+            onOpenPanorama={(asset) => {
+              triggerHaptic('selection', preferences.hapticsEnabled);
+              setPanoramaAsset(asset);
+            }}
           />
         ) : (
           <View style={styles.emptyCard}>
@@ -472,6 +478,23 @@ export default function HomeSwipeScreen() {
         asset={currentCard}
         visible={detailsVisible}
         onClose={() => setDetailsVisible(false)}
+      />
+
+      <PanoramaViewer
+        asset={panoramaAsset}
+        imageUri={
+          panoramaAsset
+            ? downloadStates[panoramaAsset.id]?.resolvedUri || panoramaAsset.uri
+            : undefined
+        }
+        thumbnailUri={
+          panoramaAsset
+            ? thumbnailUris[panoramaAsset.id] || panoramaAsset.thumbnailUri
+            : undefined
+        }
+        onClose={() => setPanoramaAsset(null)}
+        onTrash={handleSwipeLeft}
+        onKeep={handleSwipeRight}
       />
     </SafeAreaView>
   );

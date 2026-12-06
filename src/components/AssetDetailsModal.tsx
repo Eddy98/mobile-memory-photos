@@ -1,14 +1,17 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { MediaAsset } from '../types/media';
 import { COLORS, RADIUS, SPACING } from '../theme/colors';
 import {
+  formatAssetDate,
   formatAssetDateTime,
   formatBytes,
   formatDuration,
   formatResolution,
 } from '../utils/format';
+import { isPanoramaAsset } from '../utils/mediaHelpers';
+import { openInPhotosApp } from '../utils/photosApp';
 
 interface AssetDetailsModalProps {
   asset: MediaAsset | null;
@@ -17,9 +20,13 @@ interface AssetDetailsModalProps {
 }
 
 export function AssetDetailsModal({ asset, visible, onClose }: AssetDetailsModalProps) {
+  const [photosFeedback, setPhotosFeedback] = useState<string | null>(null);
+
   if (!asset || !visible) {
     return null;
   }
+
+  const isPano = isPanoramaAsset(asset);
 
   const rows: { label: string; value: string; icon: keyof typeof Ionicons.glyphMap }[] = [
     { label: 'Filename', value: asset.filename, icon: 'document-outline' },
@@ -40,8 +47,15 @@ export function AssetDetailsModal({ asset, visible, onClose }: AssetDetailsModal
       value:
         asset.mediaType === 'video'
           ? `Video (${formatDuration(asset.duration)})`
-          : 'Photo',
-      icon: asset.mediaType === 'video' ? 'videocam-outline' : 'image-outline',
+          : isPano
+            ? 'Panoramic Photo'
+            : 'Photo',
+      icon:
+        asset.mediaType === 'video'
+          ? 'videocam-outline'
+          : isPano
+            ? 'scan-outline'
+            : 'image-outline',
     },
     {
       label: 'Resolution',
@@ -63,13 +77,30 @@ export function AssetDetailsModal({ asset, visible, onClose }: AssetDetailsModal
     });
   }
 
+  const handleOpenInPhotos = async () => {
+    setPhotosFeedback(null);
+    const result = await openInPhotosApp();
+    if (!result.opened && result.message) {
+      setPhotosFeedback(result.message);
+    }
+  };
+
+  const handleClose = () => {
+    setPhotosFeedback(null);
+    onClose();
+  };
+
   return (
     <View style={styles.backdrop}>
-      <Pressable style={styles.dismissLayer} onPress={onClose} accessibilityLabel="Close details" />
+      <Pressable
+        style={styles.dismissLayer}
+        onPress={handleClose}
+        accessibilityLabel="Close details"
+      />
       <View style={styles.card}>
         <View style={styles.header}>
           <Text style={styles.title}>Media Details</Text>
-          <Pressable onPress={onClose} style={styles.closeBtn} hitSlop={8}>
+          <Pressable onPress={handleClose} style={styles.closeBtn} hitSlop={8}>
             <Ionicons name="close" size={18} color={COLORS.textSecondary} />
           </Pressable>
         </View>
@@ -88,7 +119,29 @@ export function AssetDetailsModal({ asset, visible, onClose }: AssetDetailsModal
           ))}
         </View>
 
-        <Pressable style={styles.closeAction} onPress={onClose}>
+        <Pressable
+          style={styles.openPhotosAction}
+          onPress={() => void handleOpenInPhotos()}
+          accessibilityRole="button"
+          accessibilityLabel="Open in Photos app"
+        >
+          <Ionicons name="images-outline" size={18} color={COLORS.white} />
+          <Text style={styles.openPhotosText}>Open in Photos App</Text>
+          <Ionicons name="open-outline" size={16} color="rgba(255,255,255,0.8)" />
+        </Pressable>
+
+        <Text style={styles.openPhotosHint}>
+          Opens Apple Photos — jump to {formatAssetDate(asset.creationTime)} to view or edit
+        </Text>
+
+        {photosFeedback && (
+          <View style={styles.feedbackPill}>
+            <Ionicons name="information-circle-outline" size={14} color={COLORS.cloud} />
+            <Text style={styles.feedbackText}>{photosFeedback}</Text>
+          </View>
+        )}
+
+        <Pressable style={styles.closeAction} onPress={handleClose}>
           <Text style={styles.closeActionText}>Close</Text>
         </Pressable>
       </View>
@@ -172,8 +225,46 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
   },
-  closeAction: {
+  openPhotosAction: {
     marginTop: 18,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: COLORS.accent,
+    borderRadius: RADIUS.md,
+    paddingVertical: 13,
+    paddingHorizontal: 16,
+  },
+  openPhotosText: {
+    color: COLORS.white,
+    fontSize: 14.5,
+    fontWeight: '700',
+  },
+  openPhotosHint: {
+    marginTop: 6,
+    color: COLORS.textMuted,
+    fontSize: 11.5,
+    textAlign: 'center',
+  },
+  feedbackPill: {
+    marginTop: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+    borderRadius: RADIUS.sm,
+    backgroundColor: COLORS.cloudSoft,
+  },
+  feedbackText: {
+    color: '#E0F2FE',
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  closeAction: {
+    marginTop: 12,
     backgroundColor: COLORS.surfaceElevated,
     borderRadius: RADIUS.md,
     paddingVertical: 12,

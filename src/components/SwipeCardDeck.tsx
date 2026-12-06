@@ -35,6 +35,7 @@ interface SwipeCardDeckProps {
   onSwipeLeft: (asset: MediaAsset) => void;
   onSwipeRight: (asset: MediaAsset) => void;
   onRetryDownload: (asset: MediaAsset) => void;
+  onOpenPanorama: (asset: MediaAsset) => void;
 }
 
 const SWIPE_VELOCITY_THRESHOLD = 650;
@@ -51,6 +52,7 @@ export const SwipeCardDeck = forwardRef<SwipeCardDeckRef, SwipeCardDeckProps>(
       onSwipeLeft,
       onSwipeRight,
       onRetryDownload,
+      onOpenPanorama,
     },
     ref
   ) {
@@ -261,6 +263,7 @@ export const SwipeCardDeck = forwardRef<SwipeCardDeckRef, SwipeCardDeckProps>(
               videosMutedByDefault={videosMutedByDefault}
               isPreviouslyReviewed={reviewedIds.has(topCard.id)}
               onRetryDownload={() => onRetryDownload(topCard)}
+              onOpenPanorama={() => onOpenPanorama(topCard)}
             />
 
             {/* Directional edge glow overlays */}
