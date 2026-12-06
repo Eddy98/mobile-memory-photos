@@ -1,0 +1,398 @@
+import React from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image } from 'expo-image';
+import { LinearGradient } from 'expo-linear-gradient';
+import { Ionicons } from '@expo/vector-icons';
+import { AssetDownloadState, MediaAsset } from '../types/media';
+import { COLORS, RADIUS } from '../theme/colors';
+import { formatAssetDate, formatBytes, formatDuration } from '../utils/format';
+import { VideoCardPlayer } from './VideoCardPlayer';
+
+interface MediaCardContentProps {
+  asset: MediaAsset;
+  isActive: boolean;
+  thumbnailUri?: string;
+  downloadState?: AssetDownloadState;
+  autoPlayVideos: boolean;
+  videosMutedByDefault: boolean;
+  isPreviouslyReviewed: boolean;
+  onRetryDownload?: () => void;
+}
+
+export function MediaCardContent({
+  asset,
+  isActive,
+  thumbnailUri,
+  downloadState,
+  autoPlayVideos,
+  videosMutedByDefault,
+  isPreviouslyReviewed,
+  onRetryDownload,
+}: MediaCardContentProps) {
+  const isVideo = asset.mediaType === 'video';
+  const resolvedUri = downloadState?.resolvedUri;
+  const isDownloading = downloadState?.status === 'downloading';
+  const isError = downloadState?.status === 'error';
+  const progressPct = Math.round((downloadState?.progress ?? 0) * 100);
+
+  const imageUri = isVideo
+    ? thumbnailUri || asset.thumbnailUri || asset.uri
+    : resolvedUri || thumbnailUri || asset.thumbnailUri || asset.uri;
+
+  const canPlayVideo = isVideo && isActive && downloadState?.status === 'ready' && Boolean(resolvedUri);
+
+  const isLargeFile = asset.fileSize >= 25_000_000; // >= 25 MB highlight
+  const is4K = asset.width >= 3840 || asset.height >= 3840;
+
+  return (
+    <View style={styles.card}>
+      {/* Background media layer */}
+      {canPlayVideo && resolvedUri ? (
+        <VideoCardPlayer
+          key={`${asset.id}-${resolvedUri}`}
+          uri={resolvedUri}
+          isActive={isActive}
+          autoPlay={autoPlayVideos}
+          defaultMuted={videosMutedByDefault}
+          fallbackDuration={asset.duration}
+        />
+      ) : imageUri ? (
+        <Image
+          source={{ uri: imageUri }}
+          placeholder={thumbnailUri ? { uri: thumbnailUri } : undefined}
+          contentFit="cover"
+          transition={200}
+          style={styles.mediaImage}
+        />
+      ) : (
+        <View style={styles.placeholderBox}>
+          <ActivityIndicator color={COLORS.textSecondary} size="large" />
+          <Text style={styles.placeholderText}>Loading preview…</Text>
+        </View>
+      )}
+
+      {/* Top subtle scrim for legibility of status badges */}
+      <LinearGradient
+        colors={['rgba(9, 12, 18, 0.65)', 'rgba(9, 12, 18, 0)']}
+        style={styles.topGradient}
+        pointerEvents="none"
+      />
+
+      {/* Top-left media & iCloud status pills */}
+      <View style={styles.topBadgesRow}>
+        {isVideo && (
+          <View style={[styles.badgePill, styles.videoPill]}>
+            <Ionicons name="videocam" size={12} color={COLORS.white} />
+            <Text style={styles.badgeText}>
+              {is4K ? '4K ' : ''}
+              {formatDuration(asset.duration)}
+            </Text>
+          </View>
+        )}
+
+        {asset.subtypes.includes('screenshot') && (
+          <View style={styles.badgePill}>
+            <Ionicons name="phone-portrait-outline" size={12} color={COLORS.textPrimary} />
+            <Text style={styles.badgeText}>Screenshot</Text>
+          </View>
+        )}
+
+        {asset.subtypes.includes('livePhoto') && (
+          <View style={styles.badgePill}>
+            <Ionicons name="radio-button-on" size={12} color={COLORS.textPrimary} />
+            <Text style={styles.badgeText}>LIVE</Text>
+          </View>
+        )}
+
+        {asset.isFavorite && (
+          <View style={styles.badgePill}>
+            <Ionicons name="heart" size={12} color="#FB7185" />
+          </View>
+        )}
+
+        {isPreviouslyReviewed && (
+          <View style={[styles.badgePill, styles.reviewedPill]}>
+            <Ionicons name="checkmark-circle" size={12} color={COLORS.keep} />
+            <Text style={[styles.badgeText, { color: '#A7F3D0' }]}>Previously kept</Text>
+          </View>
+        )}
+      </View>
+
+      {/* iCloud download progress pill (non-blocking — user can still swipe immediately!) */}
+      {asset.isInCloud && isDownloading && (
+        <View style={styles.icloudBanner}>
+          <View style={styles.icloudBannerRow}>
+            <Ionicons name="cloud-download-outline" size={15} color={COLORS.cloud} />
+            <Text style={styles.icloudText}>
+              Downloading from iCloud • {progressPct}%
+            </Text>
+          </View>
+          <View style={styles.icloudTrack}>
+            <View style={[styles.icloudFill, { width: `${Math.max(8, progressPct)}%` }]} />
+          </View>
+        </View>
+      )}
+
+      {/* iCloud ready subtle badge if loaded from iCloud */}
+      {asset.isInCloud && downloadState?.status === 'ready' && (
+        <View style={styles.icloudReadyPill} pointerEvents="none">
+          <Ionicons name="cloud-done-outline" size={13} color={COLORS.cloud} />
+          <Text style={styles.icloudReadyText}>iCloud HD</Text>
+        </View>
+      )}
+
+      {/* iCloud error / network-required recovery pill */}
+      {isError && (
+        <Pressable
+          style={styles.icloudErrorBanner}
+          onPress={onRetryDownload}
+          accessibilityRole="button"
+          accessibilityLabel="Retry iCloud download"
+        >
+          <Ionicons name="cloud-offline-outline" size={16} color={COLORS.undo} />
+          <Text style={styles.icloudErrorText} numberOfLines={1}>
+            {downloadState?.errorMessage ?? 'iCloud download paused'}
+          </Text>
+          <View style={styles.retryChip}>
+            <Text style={styles.retryChipText}>Retry</Text>
+          </View>
+        </Pressable>
+      )}
+
+      {/* Bottom metadata scrim */}
+      <LinearGradient
+        colors={['rgba(9, 12, 18, 0)', 'rgba(9, 12, 18, 0.72)', 'rgba(9, 12, 18, 0.94)']}
+        style={styles.bottomGradient}
+        pointerEvents="none"
+      >
+        <View style={styles.bottomMetaRow}>
+          <View style={styles.dateColumn}>
+            <Text style={styles.dateTitle}>{formatAssetDate(asset.creationTime)}</Text>
+            <Text style={styles.filenameText} numberOfLines={1}>
+              {asset.filename}
+              {asset.isInCloud ? ' • iCloud' : ''}
+            </Text>
+          </View>
+
+          <View style={[styles.sizeChip, isLargeFile && styles.sizeChipLarge]}>
+            <Ionicons
+              name={isLargeFile ? 'flame' : 'hardware-chip-outline'}
+              size={14}
+              color={isLargeFile ? '#FDE68A' : COLORS.textPrimary}
+            />
+            <Text style={[styles.sizeChipText, isLargeFile && styles.sizeChipTextLarge]}>
+              {asset.fileSizeKnown ? '' : '~'}
+              {formatBytes(asset.fileSize)}
+            </Text>
+          </View>
+        </View>
+      </LinearGradient>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  card: {
+    flex: 1,
+    borderRadius: RADIUS.lg,
+    overflow: 'hidden',
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  mediaImage: {
+    width: '100%',
+    height: '100%',
+  },
+  placeholderBox: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: COLORS.surface,
+  },
+  placeholderText: {
+    color: COLORS.textSecondary,
+    fontSize: 13,
+  },
+  topGradient: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 92,
+  },
+  topBadgesRow: {
+    position: 'absolute',
+    top: 14,
+    left: 14,
+    right: 60,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  badgePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: RADIUS.pill,
+    backgroundColor: 'rgba(9, 12, 18, 0.72)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
+  },
+  videoPill: {
+    backgroundColor: 'rgba(126, 34, 206, 0.85)',
+    borderColor: 'rgba(216, 180, 254, 0.35)',
+  },
+  reviewedPill: {
+    backgroundColor: 'rgba(6, 78, 59, 0.82)',
+    borderColor: 'rgba(16, 185, 129, 0.45)',
+  },
+  badgeText: {
+    color: COLORS.white,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  icloudBanner: {
+    position: 'absolute',
+    top: 52,
+    left: 14,
+    backgroundColor: 'rgba(9, 12, 18, 0.82)',
+    borderWidth: 1,
+    borderColor: 'rgba(56, 189, 248, 0.4)',
+    borderRadius: RADIUS.md,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    gap: 6,
+    minWidth: 205,
+  },
+  icloudBannerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  icloudText: {
+    color: '#E0F2FE',
+    fontSize: 12,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  icloudTrack: {
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(56, 189, 248, 0.2)',
+    overflow: 'hidden',
+  },
+  icloudFill: {
+    height: '100%',
+    borderRadius: 2,
+    backgroundColor: COLORS.cloud,
+  },
+  icloudReadyPill: {
+    position: 'absolute',
+    top: 52,
+    left: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: RADIUS.pill,
+    backgroundColor: 'rgba(9, 12, 18, 0.68)',
+    borderWidth: 1,
+    borderColor: 'rgba(56, 189, 248, 0.35)',
+  },
+  icloudReadyText: {
+    color: '#BAE6FD',
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  icloudErrorBanner: {
+    position: 'absolute',
+    top: 52,
+    left: 14,
+    right: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(9, 12, 18, 0.88)',
+    borderWidth: 1,
+    borderColor: 'rgba(245, 158, 11, 0.45)',
+    borderRadius: RADIUS.md,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  icloudErrorText: {
+    flex: 1,
+    color: '#FEF3C7',
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  retryChip: {
+    backgroundColor: COLORS.undo,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: RADIUS.pill,
+  },
+  retryChipText: {
+    color: COLORS.black,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  bottomGradient: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingTop: 42,
+    paddingBottom: 16,
+    paddingHorizontal: 16,
+  },
+  bottomMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  dateColumn: {
+    flex: 1,
+    gap: 2,
+  },
+  dateTitle: {
+    color: COLORS.textPrimary,
+    fontSize: 18,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+  },
+  filenameText: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  sizeChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: RADIUS.pill,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.18)',
+  },
+  sizeChipLarge: {
+    backgroundColor: 'rgba(217, 119, 6, 0.38)',
+    borderColor: 'rgba(251, 191, 36, 0.55)',
+  },
+  sizeChipText: {
+    color: COLORS.white,
+    fontSize: 13,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  sizeChipTextLarge: {
+    color: '#FEF3C7',
+  },
+});

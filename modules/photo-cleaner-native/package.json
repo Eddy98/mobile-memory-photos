@@ -1,0 +1,8 @@
+{
+  "name": "photo-cleaner-native",
+  "version": "1.0.0",
+  "description": "Native iOS PhotoKit module for SwipeClean: exact file sizes, iCloud download progress, caching, and single-prompt batch deletion.",
+  "main": "index.ts",
+  "private": true,
+  "license": "MIT"
+}

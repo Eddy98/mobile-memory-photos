@@ -1,25 +1,89 @@
 {
   "expo": {
-    "name": "mobile-memory-photos",
-    "slug": "mobile-memory-photos",
+    "name": "SwipeClean",
+    "slug": "swipeclean-photo-cleaner",
     "version": "1.0.0",
     "orientation": "portrait",
+    "scheme": "swipeclean",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#090C12",
     "ios": {
-      "supportsTablet": true
+      "bundleIdentifier": "com.eddy98.swipeclean",
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSPhotoLibraryUsageDescription": "SwipeClean needs access to your photo library to display your photos and videos, calculate exact file sizes, download iCloud previews, and delete the items you confirm at the end of a session.",
+        "NSPhotoLibraryAddUsageDescription": "SwipeClean accesses your photo library to manage and clean up items you confirm for deletion.",
+        "ITSAppUsesNonExemptEncryption": false
+      },
+      "privacyManifests": {
+        "NSPrivacyTracking": false,
+        "NSPrivacyTrackingDomains": [],
+        "NSPrivacyCollectedDataTypes": [],
+        "NSPrivacyAccessedAPITypes": [
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryUserDefaults",
+            "NSPrivacyAccessedAPITypeReasons": [
+              "CA92.1"
+            ]
+          },
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryFileTimestamp",
+            "NSPrivacyAccessedAPITypeReasons": [
+              "C617.1"
+            ]
+          }
+        ]
+      }
     },
     "android": {
+      "package": "com.eddy98.swipeclean",
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
+        "backgroundColor": "#090C12",
+        "foregroundImage": "./assets/icon.png"
       },
       "predictiveBackGestureEnabled": false
     },
     "web": {
+      "bundler": "metro",
+      "output": "single",
       "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#090C12",
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 180
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "SwipeClean needs access to your photo library to display your photos and videos, measure sizes, download iCloud previews, and delete the items you confirm at the end of a session.",
+          "savePhotosPermission": "SwipeClean accesses your photo library to manage and clean up items you confirm for deletion.",
+          "isAccessMediaLocationEnabled": false,
+          "preventAutomaticLimitedAccessAlert": true,
+          "granularPermissions": [
+            "photo",
+            "video"
+          ]
+        }
+      ],
+      [
+        "expo-video",
+        {
+          "supportsBackgroundPlayback": false,
+          "supportsPictureInPicture": false
+        }
+      ],
+      "expo-image",
+      "expo-font"
+    ],
+    "experiments": {
+      "typedRoutes": true
     }
   }
 }

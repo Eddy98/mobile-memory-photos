@@ -1,0 +1,75 @@
+name: CI — Verify SwipeClean
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  quality-and-tests:
+    name: Typecheck, Lint, Unit Tests & Web Export
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: ESLint check
+        run: npm run lint
+
+      - name: Run Jest unit tests
+        run: npm test -- --ci
+
+      - name: Verify Expo Web production bundle
+        run: npx expo export --platform web
+
+  ios-native-compile-check:
+    name: Verify iOS Swift PhotoKit Module (Xcode)
+    runs-on: macos-15
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Prebuild native iOS project (CNG)
+        run: npx expo prebuild --platform ios --clean --no-install
+
+      - name: Install CocoaPods
+        working-directory: ios
+        run: pod install
+
+      - name: Compile iOS Simulator build (verifies Swift PhotoKit module)
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -workspace SwipeClean.xcworkspace \
+            -scheme SwipeClean \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
