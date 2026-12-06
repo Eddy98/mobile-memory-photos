@@ -1,8 +1,8 @@
 import React, {
   forwardRef,
   useCallback,
-  useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
 } from 'react';
 import { StyleSheet, Text, useWindowDimensions, View } from 'react-native';
@@ -10,6 +10,7 @@ import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   Extrapolation,
   interpolate,
+  SharedValue,
   useAnimatedStyle,
   useSharedValue,
   withSpring,
@@ -41,9 +42,308 @@ interface SwipeCardDeckProps {
     asset: MediaAsset,
     stage: VideoFallbackStage
   ) => Promise<string | null>;
+  onImageLoadError?: (asset: MediaAsset) => void;
+}
+
+interface DeckCardHandle {
+  swipe: (direction: 'left' | 'right') => void;
+}
+
+interface DeckCardItemProps {
+  asset: MediaAsset;
+  /** 0 = active interactive front card, 1 = peeking behind card, 2 = pre-decoded deep card */
+  stackIndex: 0 | 1 | 2;
+  cardTravelX: number;
+  swipeThreshold: number;
+  topDragProgress: SharedValue<number>;
+  isPreviouslyReviewed: boolean;
+  thumbnailUri?: string;
+  downloadState?: AssetDownloadState;
+  autoPlayVideos: boolean;
+  videosMutedByDefault: boolean;
+  onCommitSwipe: (asset: MediaAsset, direction: 'left' | 'right') => void;
+  onRetryDownload: (asset: MediaAsset) => void;
+  onOpenPanorama: (asset: MediaAsset) => void;
+  onRequestFallbackVideoUri?: (
+    asset: MediaAsset,
+    stage: VideoFallbackStage
+  ) => Promise<string | null>;
+  onImageLoadError?: (asset: MediaAsset) => void;
 }
 
 const SWIPE_VELOCITY_THRESHOLD = 650;
+
+/**
+ * Individual card in the deck keyed strictly by `asset.id`.
+ * Because each card keeps its own `translateX`/`translateY` and is NEVER unmounted when
+ * promoted from `stackIndex === 1` to `stackIndex === 0`, promoting the next card has
+ * zero black flash, zero image remount, and zero card-after-next glitch.
+ */
+const DeckCardItem = forwardRef<DeckCardHandle, DeckCardItemProps>(function DeckCardItem(
+  {
+    asset,
+    stackIndex,
+    cardTravelX,
+    swipeThreshold,
+    topDragProgress,
+    isPreviouslyReviewed,
+    thumbnailUri,
+    downloadState,
+    autoPlayVideos,
+    videosMutedByDefault,
+    onCommitSwipe,
+    onRetryDownload,
+    onOpenPanorama,
+    onRequestFallbackVideoUri,
+    onImageLoadError,
+  },
+  ref
+) {
+  const isTop = stackIndex === 0;
+  const translateX = useSharedValue(0);
+  const translateY = useSharedValue(0);
+  const isAnimatingOut = useRef(false);
+
+  // Reset card translation defensively if a card is returned to the top via Undo
+  useLayoutEffect(() => {
+    translateX.set(0);
+    translateY.set(0);
+    isAnimatingOut.current = false;
+  }, [stackIndex, translateX, translateY]);
+
+  const finishSwipeOnJS = useCallback(
+    (direction: 'left' | 'right') => {
+      isAnimatingOut.current = false;
+      onCommitSwipe(asset, direction);
+    },
+    [asset, onCommitSwipe]
+  );
+
+  const triggerProgrammaticSwipe = useCallback(
+    (direction: 'left' | 'right') => {
+      if (!isTop || isAnimatingOut.current) {
+        return;
+      }
+      isAnimatingOut.current = true;
+      const targetX = direction === 'right' ? cardTravelX : -cardTravelX;
+      topDragProgress.set(withTiming(1, { duration: 200 }));
+      translateX.set(
+        withTiming(targetX, { duration: 210 }, (finished) => {
+          if (finished) {
+            scheduleOnRN(finishSwipeOnJS, direction);
+          }
+        })
+      );
+    },
+    [isTop, cardTravelX, topDragProgress, translateX, finishSwipeOnJS]
+  );
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      swipe: triggerProgrammaticSwipe,
+    }),
+    [triggerProgrammaticSwipe]
+  );
+
+  const panGesture = Gesture.Pan()
+    .enabled(isTop)
+    .activeOffsetX([-12, 12])
+    .onUpdate((event) => {
+      translateX.value = event.translationX;
+      translateY.value = event.translationY * 0.32;
+      topDragProgress.value = Math.min(1, Math.abs(event.translationX) / 160);
+    })
+    .onEnd((event) => {
+      const shouldSwipeRight =
+        event.translationX > swipeThreshold ||
+        event.velocityX > SWIPE_VELOCITY_THRESHOLD;
+      const shouldSwipeLeft =
+        event.translationX < -swipeThreshold ||
+        event.velocityX < -SWIPE_VELOCITY_THRESHOLD;
+
+      if (shouldSwipeRight) {
+        topDragProgress.value = withTiming(1, { duration: 190 });
+        translateX.value = withTiming(cardTravelX, { duration: 200 }, (finished) => {
+          if (finished) {
+            scheduleOnRN(finishSwipeOnJS, 'right');
+          }
+        });
+      } else if (shouldSwipeLeft) {
+        topDragProgress.value = withTiming(1, { duration: 190 });
+        translateX.value = withTiming(-cardTravelX, { duration: 200 }, (finished) => {
+          if (finished) {
+            scheduleOnRN(finishSwipeOnJS, 'left');
+          }
+        });
+      } else {
+        topDragProgress.value = withSpring(0, { damping: 18, stiffness: 240 });
+        translateX.value = withSpring(0, { damping: 18, stiffness: 240 });
+        translateY.value = withSpring(0, { damping: 18, stiffness: 240 });
+      }
+    });
+
+  const animatedCardStyle = useAnimatedStyle(() => {
+    if (stackIndex === 0) {
+      const rotateDeg = interpolate(
+        translateX.value,
+        [-220, 0, 220],
+        [-12, 0, 12],
+        Extrapolation.CLAMP
+      );
+      return {
+        opacity: 1,
+        transform: [
+          { translateX: translateX.value },
+          { translateY: translateY.value },
+          { rotate: `${rotateDeg}deg` },
+          { scale: 1 },
+        ],
+      };
+    }
+
+    if (stackIndex === 1) {
+      const p = topDragProgress.value;
+      const scale = interpolate(p, [0, 1], [0.94, 1], Extrapolation.CLAMP);
+      const offsetY = interpolate(p, [0, 1], [14, 0], Extrapolation.CLAMP);
+      const opacity = interpolate(p, [0, 1], [0.76, 1], Extrapolation.CLAMP);
+      return {
+        opacity,
+        transform: [{ translateX: 0 }, { translateY: offsetY }, { rotate: '0deg' }, { scale }],
+      };
+    }
+
+    // stackIndex === 2: pre-mounted & pre-decoded in memory, hidden behind card 1
+    return {
+      opacity: 0,
+      transform: [{ translateX: 0 }, { translateY: 22 }, { rotate: '0deg' }, { scale: 0.9 }],
+    };
+  }, [stackIndex]);
+
+  const keepStampStyle = useAnimatedStyle(() => {
+    if (stackIndex !== 0) {
+      return { opacity: 0 };
+    }
+    const opacity = interpolate(
+      translateX.value,
+      [24, swipeThreshold * 0.95],
+      [0, 1],
+      Extrapolation.CLAMP
+    );
+    const scale = interpolate(
+      translateX.value,
+      [24, swipeThreshold],
+      [0.85, 1.04],
+      Extrapolation.CLAMP
+    );
+    return { opacity, transform: [{ rotate: '-14deg' }, { scale }] };
+  }, [stackIndex, swipeThreshold]);
+
+  const trashStampStyle = useAnimatedStyle(() => {
+    if (stackIndex !== 0) {
+      return { opacity: 0 };
+    }
+    const opacity = interpolate(
+      translateX.value,
+      [-swipeThreshold * 0.95, -24],
+      [1, 0],
+      Extrapolation.CLAMP
+    );
+    const scale = interpolate(
+      translateX.value,
+      [-swipeThreshold, -24],
+      [1.04, 0.85],
+      Extrapolation.CLAMP
+    );
+    return { opacity, transform: [{ rotate: '14deg' }, { scale }] };
+  }, [stackIndex, swipeThreshold]);
+
+  const keepTintStyle = useAnimatedStyle(() => ({
+    opacity:
+      stackIndex === 0
+        ? interpolate(translateX.value, [15, swipeThreshold * 1.1], [0, 0.28], Extrapolation.CLAMP)
+        : 0,
+  }), [stackIndex, swipeThreshold]);
+
+  const trashTintStyle = useAnimatedStyle(() => ({
+    opacity:
+      stackIndex === 0
+        ? interpolate(
+            translateX.value,
+            [-swipeThreshold * 1.1, -15],
+            [0.32, 0],
+            Extrapolation.CLAMP
+          )
+        : 0,
+  }), [stackIndex, swipeThreshold]);
+
+  const handleRetry = useCallback(() => onRetryDownload(asset), [onRetryDownload, asset]);
+  const handlePano = useCallback(() => onOpenPanorama(asset), [onOpenPanorama, asset]);
+  const handleImageError = useCallback(
+    () => onImageLoadError?.(asset),
+    [onImageLoadError, asset]
+  );
+  const handleFallbackVideo = useCallback(
+    (stage: VideoFallbackStage) =>
+      onRequestFallbackVideoUri
+        ? onRequestFallbackVideoUri(asset, stage)
+        : Promise.resolve(null),
+    [onRequestFallbackVideoUri, asset]
+  );
+
+  return (
+    <GestureDetector gesture={panGesture}>
+      <Animated.View
+        pointerEvents={isTop ? 'auto' : 'none'}
+        style={[
+          styles.cardWrapper,
+          isTop && styles.frontCardShadow,
+          { zIndex: 10 - stackIndex },
+          animatedCardStyle,
+        ]}
+      >
+        <MediaCardContent
+          asset={asset}
+          isActive={isTop}
+          thumbnailUri={thumbnailUri}
+          downloadState={downloadState}
+          autoPlayVideos={autoPlayVideos}
+          videosMutedByDefault={videosMutedByDefault}
+          isPreviouslyReviewed={isPreviouslyReviewed}
+          onRetryDownload={handleRetry}
+          onOpenPanorama={handlePano}
+          onRequestFallbackVideoUri={onRequestFallbackVideoUri ? handleFallbackVideo : undefined}
+          onImageLoadError={onImageLoadError ? handleImageError : undefined}
+        />
+
+        {isTop && (
+          <>
+            <Animated.View
+              style={[styles.tintOverlay, styles.keepTint, keepTintStyle]}
+              pointerEvents="none"
+            />
+            <Animated.View
+              style={[styles.tintOverlay, styles.trashTint, trashTintStyle]}
+              pointerEvents="none"
+            />
+            <Animated.View
+              style={[styles.stampBase, styles.keepStamp, keepStampStyle]}
+              pointerEvents="none"
+            >
+              <Text style={[styles.stampText, { color: COLORS.keep }]}>KEEP</Text>
+            </Animated.View>
+            <Animated.View
+              style={[styles.stampBase, styles.trashStamp, trashStampStyle]}
+              pointerEvents="none"
+            >
+              <Text style={[styles.stampText, { color: COLORS.trash }]}>TRASH</Text>
+            </Animated.View>
+          </>
+        )}
+      </Animated.View>
+    </GestureDetector>
+  );
+});
 
 export const SwipeCardDeck = forwardRef<SwipeCardDeckRef, SwipeCardDeckProps>(
   function SwipeCardDeck(
@@ -59,6 +359,7 @@ export const SwipeCardDeck = forwardRef<SwipeCardDeckRef, SwipeCardDeckProps>(
       onRetryDownload,
       onOpenPanorama,
       onRequestFallbackVideoUri,
+      onImageLoadError,
     },
     ref
   ) {
@@ -66,244 +367,70 @@ export const SwipeCardDeck = forwardRef<SwipeCardDeckRef, SwipeCardDeckProps>(
     const cardTravelX = Math.max(windowWidth, 420) * 1.25;
     const swipeThreshold = Math.min(125, windowWidth * 0.28);
 
-    const translateX = useSharedValue(0);
-    const translateY = useSharedValue(0);
-    const isAnimatingOut = useRef(false);
+    const topDragProgress = useSharedValue(0);
+    const topCardRef = useRef<DeckCardHandle>(null);
 
     const topCard = cards[0];
-    const nextCard = cards[1];
 
-    // Reset shared card coordinates cleanly whenever the top card changes
-    useEffect(() => {
-      translateX.value = 0;
-      translateY.value = 0;
-      isAnimatingOut.current = false;
-    }, [topCard?.id, translateX, translateY]);
-
-    const completeSwipe = useCallback(
-      (direction: 'left' | 'right') => {
-        isAnimatingOut.current = false;
-        if (!topCard) {
-          return;
-        }
-        if (direction === 'left') {
-          onSwipeLeft(topCard);
-        } else {
-          onSwipeRight(topCard);
-        }
-      },
-      [topCard, onSwipeLeft, onSwipeRight]
-    );
-
-    const triggerProgrammaticSwipe = useCallback(
-      (direction: 'left' | 'right') => {
-        if (!topCard || isAnimatingOut.current) {
-          return;
-        }
-        isAnimatingOut.current = true;
-        const targetX = direction === 'right' ? cardTravelX : -cardTravelX;
-        translateX.value = withTiming(targetX, { duration: 240 }, (finished) => {
-          if (finished) {
-            scheduleOnRN(completeSwipe, direction);
-          }
-        });
-      },
-      [topCard, cardTravelX, translateX, completeSwipe]
-    );
+    // Synchronously reset `topDragProgress` BEFORE paint whenever the top card changes,
+    // so the newly promoted card stays pinned at scale 1 and the next behind card sits at 0.94.
+    useLayoutEffect(() => {
+      topDragProgress.set(0);
+    }, [topCard?.id, topDragProgress]);
 
     useImperativeHandle(
       ref,
       () => ({
-        swipeLeft: () => triggerProgrammaticSwipe('left'),
-        swipeRight: () => triggerProgrammaticSwipe('right'),
+        swipeLeft: () => topCardRef.current?.swipe('left'),
+        swipeRight: () => topCardRef.current?.swipe('right'),
       }),
-      [triggerProgrammaticSwipe]
+      []
     );
 
-    const panGesture = Gesture.Pan()
-      .activeOffsetX([-12, 12])
-      .onUpdate((event) => {
-        translateX.value = event.translationX;
-        translateY.value = event.translationY * 0.35;
-      })
-      .onEnd((event) => {
-        const shouldSwipeRight =
-          event.translationX > swipeThreshold ||
-          event.velocityX > SWIPE_VELOCITY_THRESHOLD;
-        const shouldSwipeLeft =
-          event.translationX < -swipeThreshold ||
-          event.velocityX < -SWIPE_VELOCITY_THRESHOLD;
-
-        if (shouldSwipeRight) {
-          translateX.value = withTiming(cardTravelX, { duration: 220 }, (finished) => {
-            if (finished) {
-              scheduleOnRN(completeSwipe, 'right');
-            }
-          });
-        } else if (shouldSwipeLeft) {
-          translateX.value = withTiming(-cardTravelX, { duration: 220 }, (finished) => {
-            if (finished) {
-              scheduleOnRN(completeSwipe, 'left');
-            }
-          });
+    const handleCommitSwipe = useCallback(
+      (asset: MediaAsset, direction: 'left' | 'right') => {
+        if (direction === 'left') {
+          onSwipeLeft(asset);
         } else {
-          translateX.value = withSpring(0, { damping: 18, stiffness: 220 });
-          translateY.value = withSpring(0, { damping: 18, stiffness: 220 });
+          onSwipeRight(asset);
         }
-      });
-
-    const frontCardStyle = useAnimatedStyle(() => {
-      const rotateDeg = interpolate(
-        translateX.value,
-        [-220, 0, 220],
-        [-12, 0, 12],
-        Extrapolation.CLAMP
-      );
-      return {
-        transform: [
-          { translateX: translateX.value },
-          { translateY: translateY.value },
-          { rotate: `${rotateDeg}deg` },
-        ],
-      };
-    });
-
-    const behindCardStyle = useAnimatedStyle(() => {
-      const absX = Math.abs(translateX.value);
-      const scale = interpolate(absX, [0, 160], [0.94, 1], Extrapolation.CLAMP);
-      const offsetY = interpolate(absX, [0, 160], [14, 0], Extrapolation.CLAMP);
-      const opacity = interpolate(absX, [0, 160], [0.72, 1], Extrapolation.CLAMP);
-      return {
-        transform: [{ scale }, { translateY: offsetY }],
-        opacity,
-      };
-    });
-
-    const keepStampStyle = useAnimatedStyle(() => {
-      const opacity = interpolate(
-        translateX.value,
-        [24, swipeThreshold * 0.95],
-        [0, 1],
-        Extrapolation.CLAMP
-      );
-      const scale = interpolate(
-        translateX.value,
-        [24, swipeThreshold],
-        [0.85, 1.04],
-        Extrapolation.CLAMP
-      );
-      return { opacity, transform: [{ rotate: '-14deg' }, { scale }] };
-    });
-
-    const trashStampStyle = useAnimatedStyle(() => {
-      const opacity = interpolate(
-        translateX.value,
-        [-swipeThreshold * 0.95, -24],
-        [1, 0],
-        Extrapolation.CLAMP
-      );
-      const scale = interpolate(
-        translateX.value,
-        [-swipeThreshold, -24],
-        [1.04, 0.85],
-        Extrapolation.CLAMP
-      );
-      return { opacity, transform: [{ rotate: '14deg' }, { scale }] };
-    });
-
-    const keepTintStyle = useAnimatedStyle(() => ({
-      opacity: interpolate(
-        translateX.value,
-        [15, swipeThreshold * 1.1],
-        [0, 0.28],
-        Extrapolation.CLAMP
-      ),
-    }));
-
-    const trashTintStyle = useAnimatedStyle(() => ({
-      opacity: interpolate(
-        translateX.value,
-        [-swipeThreshold * 1.1, -15],
-        [0.32, 0],
-        Extrapolation.CLAMP
-      ),
-    }));
+      },
+      [onSwipeLeft, onSwipeRight]
+    );
 
     if (!topCard) {
       return null;
     }
 
+    // Render top 3 cards bottom-to-top, all stably keyed by `asset.id`
+    const visibleSlice = cards.slice(0, 3);
+    const renderOrder = visibleSlice
+      .map((item, idx) => ({ item, stackIndex: idx as 0 | 1 | 2 }))
+      .reverse();
+
     return (
       <View style={styles.deckContainer}>
-        {/* Next card peeking underneath for physical deck depth */}
-        {nextCard && (
-          <Animated.View
-            key={`behind-${nextCard.id}`}
-            style={[styles.cardWrapper, behindCardStyle]}
-            pointerEvents="none"
-          >
-            <MediaCardContent
-              asset={nextCard}
-              isActive={false}
-              thumbnailUri={thumbnailUris[nextCard.id]}
-              downloadState={downloadStates[nextCard.id]}
-              autoPlayVideos={false}
-              videosMutedByDefault={videosMutedByDefault}
-              isPreviouslyReviewed={reviewedIds.has(nextCard.id)}
-            />
-          </Animated.View>
-        )}
-
-        {/* Active interactive front card */}
-        <GestureDetector gesture={panGesture}>
-          <Animated.View
-            key={`front-${topCard.id}`}
-            style={[styles.cardWrapper, styles.frontCardShadow, frontCardStyle]}
-          >
-            <MediaCardContent
-              asset={topCard}
-              isActive
-              thumbnailUri={thumbnailUris[topCard.id]}
-              downloadState={downloadStates[topCard.id]}
-              autoPlayVideos={autoPlayVideos}
-              videosMutedByDefault={videosMutedByDefault}
-              isPreviouslyReviewed={reviewedIds.has(topCard.id)}
-              onRetryDownload={() => onRetryDownload(topCard)}
-              onOpenPanorama={() => onOpenPanorama(topCard)}
-              onRequestFallbackVideoUri={
-                onRequestFallbackVideoUri
-                  ? (stage) => onRequestFallbackVideoUri(topCard, stage)
-                  : undefined
-              }
-            />
-
-            {/* Directional edge glow overlays */}
-            <Animated.View
-              style={[styles.tintOverlay, styles.keepTint, keepTintStyle]}
-              pointerEvents="none"
-            />
-            <Animated.View
-              style={[styles.tintOverlay, styles.trashTint, trashTintStyle]}
-              pointerEvents="none"
-            />
-
-            {/* KEEP stamp (swipe right) */}
-            <Animated.View
-              style={[styles.stampBase, styles.keepStamp, keepStampStyle]}
-              pointerEvents="none"
-            >
-              <Text style={[styles.stampText, { color: COLORS.keep }]}>KEEP</Text>
-            </Animated.View>
-
-            {/* TRASH stamp (swipe left) */}
-            <Animated.View
-              style={[styles.stampBase, styles.trashStamp, trashStampStyle]}
-              pointerEvents="none"
-            >
-              <Text style={[styles.stampText, { color: COLORS.trash }]}>TRASH</Text>
-            </Animated.View>
-          </Animated.View>
-        </GestureDetector>
+        {renderOrder.map(({ item, stackIndex }) => (
+          <DeckCardItem
+            key={item.id}
+            ref={stackIndex === 0 ? topCardRef : undefined}
+            asset={item}
+            stackIndex={stackIndex}
+            cardTravelX={cardTravelX}
+            swipeThreshold={swipeThreshold}
+            topDragProgress={topDragProgress}
+            isPreviouslyReviewed={reviewedIds.has(item.id)}
+            thumbnailUri={thumbnailUris[item.id]}
+            downloadState={downloadStates[item.id]}
+            autoPlayVideos={autoPlayVideos}
+            videosMutedByDefault={videosMutedByDefault}
+            onCommitSwipe={handleCommitSwipe}
+            onRetryDownload={onRetryDownload}
+            onOpenPanorama={onOpenPanorama}
+            onRequestFallbackVideoUri={onRequestFallbackVideoUri}
+            onImageLoadError={onImageLoadError}
+          />
+        ))}
       </View>
     );
   }

@@ -20,9 +20,10 @@ interface MediaCardContentProps {
   onRetryDownload?: () => void;
   onOpenPanorama?: () => void;
   onRequestFallbackVideoUri?: (stage: VideoFallbackStage) => Promise<string | null>;
+  onImageLoadError?: () => void;
 }
 
-export function MediaCardContent({
+export const MediaCardContent = React.memo(function MediaCardContent({
   asset,
   isActive,
   thumbnailUri,
@@ -33,6 +34,7 @@ export function MediaCardContent({
   onRetryDownload,
   onOpenPanorama,
   onRequestFallbackVideoUri,
+  onImageLoadError,
 }: MediaCardContentProps) {
   const isVideo = asset.mediaType === 'video';
   const isPano = isPanoramaAsset(asset);
@@ -53,7 +55,8 @@ export function MediaCardContent({
 
   return (
     <View style={styles.card}>
-      {/* Background media layer — prioritizes showing 100% of the full picture with zero cropping */}
+      {/* Background media layer — prioritizes showing 100% of the full picture with zero cropping
+          and single-pass GPU decode (no duplicate blurred 48MP image copy!) */}
       {canPlayVideo && resolvedUri ? (
         <VideoCardPlayer
           key={asset.id}
@@ -65,26 +68,26 @@ export function MediaCardContent({
           onRequestFallbackUri={onRequestFallbackVideoUri}
         />
       ) : imageUri ? (
-        <View style={styles.fullMediaStage}>
-          {/* Subtle blurred ambient backdrop so full-frame landscape & panoramic photos feel cohesive */}
-          <Image
-            source={{ uri: thumbnailUri || imageUri }}
-            contentFit="cover"
-            blurRadius={30}
-            style={styles.ambientBackdrop}
-            pointerEvents="none"
-          />
-          <View style={styles.ambientDimmer} pointerEvents="none" />
-
-          {/* Crisp full-frame uncropped foreground photo */}
+        <LinearGradient
+          colors={['#111622', '#07090F', '#0D121D']}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={styles.fullMediaStage}
+        >
           <Image
             source={{ uri: imageUri }}
-            placeholder={thumbnailUri ? { uri: thumbnailUri } : undefined}
+            placeholder={
+              thumbnailUri && thumbnailUri !== imageUri ? { uri: thumbnailUri } : undefined
+            }
+            recyclingKey={asset.id}
+            cachePolicy="memory-disk"
+            priority={isActive ? 'high' : 'normal'}
             contentFit="contain"
-            transition={200}
+            transition={0}
+            onError={onImageLoadError}
             style={styles.mediaImage}
           />
-        </View>
+        </LinearGradient>
       ) : (
         <View style={styles.placeholderBox}>
           <ActivityIndicator color={COLORS.textSecondary} size="large" />
@@ -231,7 +234,7 @@ export function MediaCardContent({
       </LinearGradient>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   card: {
@@ -249,23 +252,6 @@ const styles = StyleSheet.create({
     position: 'relative',
     justifyContent: 'center',
     alignItems: 'center',
-    backgroundColor: '#05070B',
-  },
-  ambientBackdrop: {
-    position: 'absolute',
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    opacity: 0.34,
-  },
-  ambientDimmer: {
-    position: 'absolute',
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    backgroundColor: 'rgba(5, 7, 11, 0.42)',
   },
   mediaImage: {
     width: '100%',

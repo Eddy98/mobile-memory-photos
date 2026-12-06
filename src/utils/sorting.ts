@@ -131,36 +131,17 @@ export interface BuildDeckOptions {
 }
 
 /**
- * Builds the active swipe deck following all sorting & de-duplication rules:
- * - Never includes assets currently staged in pendingDeleteIds.
- * - Never includes assets already swiped during this active session (sessionShownIds).
- * - In ALL deterministic sort modes (newest, oldest, largest, smallest), excludes
- *   previously reviewedIds so the user never sees already-reviewed photos again.
- * - In 'shuffle' mode, previously reviewedIds ARE allowed back into the deck.
+ * Filters by mediaFilter and sorts ALL assets once for the active sortMode & shuffleSeed.
+ * Memoizing this separately from per-swipe sets avoids O(N log N) re-sorting & re-hashing
+ * on every swipe in Shuffle mode.
  */
-export function buildSwipeDeck(options: BuildDeckOptions): MediaAsset[] {
-  const {
-    allAssets,
-    sortMode,
-    mediaFilter,
-    reviewedIds,
-    pendingDeleteIds,
-    sessionShownIds,
-    shuffleSeed,
-  } = options;
-
-  const filtered = allAssets.filter((asset) => {
-    if (pendingDeleteIds.has(asset.id)) {
-      return false;
-    }
-    if (sessionShownIds.has(asset.id)) {
-      return false;
-    }
-    if (sortMode !== 'shuffle' && reviewedIds.has(asset.id)) {
-      return false;
-    }
-    return matchesMediaFilter(asset, mediaFilter);
-  });
+export function sortAndFilterAssets(
+  allAssets: MediaAsset[],
+  sortMode: SortMode,
+  mediaFilter: MediaFilter,
+  shuffleSeed: number
+): MediaAsset[] {
+  const filtered = allAssets.filter((asset) => matchesMediaFilter(asset, mediaFilter));
 
   switch (sortMode) {
     case 'newest':
@@ -184,6 +165,41 @@ export function buildSwipeDeck(options: BuildDeckOptions): MediaAsset[] {
     default:
       return filtered;
   }
+}
+
+/**
+ * Builds the active swipe deck following all sorting & de-duplication rules:
+ * - Never includes assets currently staged in pendingDeleteIds.
+ * - Never includes assets already swiped during this active session (sessionShownIds).
+ * - In ALL deterministic sort modes (newest, oldest, largest, smallest), excludes
+ *   previously reviewedIds so the user never sees already-reviewed photos again.
+ * - In 'shuffle' mode, previously reviewedIds ARE allowed back into the deck.
+ */
+export function buildSwipeDeck(options: BuildDeckOptions): MediaAsset[] {
+  const {
+    allAssets,
+    sortMode,
+    mediaFilter,
+    reviewedIds,
+    pendingDeleteIds,
+    sessionShownIds,
+    shuffleSeed,
+  } = options;
+
+  const sorted = sortAndFilterAssets(allAssets, sortMode, mediaFilter, shuffleSeed);
+
+  return sorted.filter((asset) => {
+    if (pendingDeleteIds.has(asset.id)) {
+      return false;
+    }
+    if (sessionShownIds.has(asset.id)) {
+      return false;
+    }
+    if (sortMode !== 'shuffle' && reviewedIds.has(asset.id)) {
+      return false;
+    }
+    return true;
+  });
 }
 
 export function getSortOptionMeta(sortMode: SortMode): SortOptionMeta {

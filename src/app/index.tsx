@@ -57,6 +57,7 @@ export default function HomeSwipeScreen() {
     requestFallbackVideoUri,
     getLocalFileUri,
     toggleAssetFavorite,
+    handleImageLoadError,
     setSortMode,
     setMediaFilter,
     reshuffleDeck,
@@ -323,6 +324,7 @@ export default function HomeSwipeScreen() {
               setPanoramaAsset(asset);
             }}
             onRequestFallbackVideoUri={requestFallbackVideoUri}
+            onImageLoadError={handleImageLoadError}
           />
         ) : (
           <View style={styles.emptyCard}>

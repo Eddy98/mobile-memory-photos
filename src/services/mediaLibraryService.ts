@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import * as MediaLibrary from 'expo-media-library';
+import { Image } from 'expo-image';
 import { Directory, File, Paths } from 'expo-file-system';
 import {
   addDownloadProgressListener,
@@ -344,8 +345,12 @@ export async function getAssetThumbnailUri(
     return await native.getThumbnailUriAsync(asset.id, targetSize, targetSize);
   }
   if (backend === 'expo-media-library') {
-    // Never call Asset.getUri() on videos for thumbnails — it exports/downloads full .MOV files
-    // and <Image> cannot render .MOV files.
+    // On iOS, expo-image natively resolves `ph://` URIs directly via PHImageManager
+    // downsampled to display size (~10ms) for both photos AND video poster thumbnails —
+    // avoiding slow requestContentEditingInput / full .MOV downloads!
+    if (Platform.OS === 'ios' && asset.id.startsWith('ph://')) {
+      return asset.id;
+    }
     if (asset.mediaType === 'video') {
       return null;
     }
@@ -397,17 +402,15 @@ export async function resolveAssetForViewing(
     return await native.resolveMediaForViewingAsync(asset.id, allowNetworkAccess, maxDim);
   }
 
-  // Expo Go / expo-media-library SDK 58:
-  // On iOS, pass `ph://...` directly to expo-video for regular videos so expo-video's
-  // native URL+MediaLibraryAssets loader unlocks the PhotoKit sandbox permission token
-  // and handles iCloud downloads automatically. (Asset.getUri()'s file:///var/mobile/Media/DCIM
-  // URL loses its sandbox security scope once UriExtractor returns!)
-  // For Slo-Mo (AVComposition), Asset.getUri() exports a sandbox-readable .mov in tmp.
+  // Expo Go / expo-media-library SDK 58 on iOS:
+  // Pass `ph://...` directly for BOTH photos (handled natively & downsampled by expo-image's
+  // PhotoLibraryAssetLoader in ~10ms instead of 1-5s Asset.getUri() full-size renders!)
+  // AND regular videos (unlocked natively by expo-video's URL+MediaLibraryAssets).
+  // Only Slo-Mo (AVComposition) videos need Asset.getUri() upfront.
   if (
     Platform.OS === 'ios' &&
-    asset.mediaType === 'video' &&
     asset.id.startsWith('ph://') &&
-    !asset.subtypes.includes('slomo')
+    !(asset.mediaType === 'video' && asset.subtypes.includes('slomo'))
   ) {
     return {
       uri: asset.id,
@@ -423,6 +426,21 @@ export async function resolveAssetForViewing(
     isInCloud: false,
     fromCache: false,
   };
+}
+
+/**
+ * Pre-warms expo-image's memory & disk cache for upcoming cards so swiping feels instantaneous.
+ */
+export function prefetchImagesIntoMemory(uris: string[]): void {
+  const valid = uris.filter(Boolean);
+  if (valid.length === 0) {
+    return;
+  }
+  try {
+    void Image.prefetch(valid, 'memory-disk');
+  } catch {
+    // Non-fatal prefetch error
+  }
 }
 
 const VIDEO_CACHE_SUBDIR = 'swipeclean-video-cache';

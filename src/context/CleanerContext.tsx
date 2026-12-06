@@ -18,7 +18,7 @@ import {
   SortMode,
   SwipeHistoryEntry,
 } from '../types/media';
-import { buildSwipeDeck, matchesMediaFilter } from '../utils/sorting';
+import { matchesMediaFilter, sortAndFilterAssets } from '../utils/sorting';
 import { createDemoAssets } from '../services/demoAssets';
 import {
   BatchDeleteOutcome,
@@ -31,6 +31,7 @@ import {
   getLibraryPermissionStatus,
   MediaBackendMode,
   openLimitedAccessPicker,
+  prefetchImagesIntoMemory,
   prefetchUpcomingThumbnails,
   requestLibraryPermission,
   resolveAssetForViewing,
@@ -81,6 +82,7 @@ export interface CleanerContextValue {
   ) => Promise<string | null>;
   getLocalFileUri: (asset: MediaAsset) => Promise<string | null>;
   toggleAssetFavorite: (asset: MediaAsset) => Promise<boolean>;
+  handleImageLoadError: (asset: MediaAsset) => void;
   setSortMode: (mode: SortMode) => void;
   setMediaFilter: (filter: MediaFilter) => void;
   reshuffleDeck: () => void;
@@ -207,18 +209,21 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
     };
   }, [initialBackend, loadAssetsForBackend]);
 
-  // Persist critical state changes automatically
+  // Debounce persistence slightly so rapid swipes never stall the JS thread with JSON serialization
   useEffect(() => {
     if (!isHydratedRef.current) {
       return;
     }
-    savePersistedState({
-      reviewedIds: Array.from(reviewedIds),
-      pendingDeleteIds,
-      lifetimeFreedBytes,
-      lifetimeDeletedCount,
-      preferences,
-    });
+    const timer = setTimeout(() => {
+      void savePersistedState({
+        reviewedIds: Array.from(reviewedIds),
+        pendingDeleteIds,
+        lifetimeFreedBytes,
+        lifetimeDeletedCount,
+        preferences,
+      });
+    }, 350);
+    return () => clearTimeout(timer);
   }, [reviewedIds, pendingDeleteIds, lifetimeFreedBytes, lifetimeDeletedCount, preferences]);
 
   const pendingDeleteSet = useMemo(() => new Set(pendingDeleteIds), [pendingDeleteIds]);
@@ -247,26 +252,34 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
     [pendingDeletes]
   );
 
+  // Pre-sort once whenever library, sort mode, filter, or shuffle seed changes (NOT on every swipe!)
+  const sortedBaseAssets = useMemo(
+    () =>
+      sortAndFilterAssets(
+        allAssets,
+        preferences.sortMode,
+        preferences.mediaFilter,
+        shuffleSeed
+      ),
+    [allAssets, preferences.sortMode, preferences.mediaFilter, shuffleSeed]
+  );
+
+  // Fast O(N) filter per swipe — eliminates shuffle re-hashing & re-sorting jank
   const deck = useMemo(
     () =>
-      buildSwipeDeck({
-        allAssets,
-        sortMode: preferences.sortMode,
-        mediaFilter: preferences.mediaFilter,
-        reviewedIds,
-        pendingDeleteIds: pendingDeleteSet,
-        sessionShownIds,
-        shuffleSeed,
+      sortedBaseAssets.filter((asset) => {
+        if (pendingDeleteSet.has(asset.id)) {
+          return false;
+        }
+        if (sessionShownIds.has(asset.id)) {
+          return false;
+        }
+        if (preferences.sortMode !== 'shuffle' && reviewedIds.has(asset.id)) {
+          return false;
+        }
+        return true;
       }),
-    [
-      allAssets,
-      preferences.sortMode,
-      preferences.mediaFilter,
-      reviewedIds,
-      pendingDeleteSet,
-      sessionShownIds,
-      shuffleSeed,
-    ]
+    [sortedBaseAssets, pendingDeleteSet, sessionShownIds, preferences.sortMode, reviewedIds]
   );
 
   const ensureThumbnailLoaded = useCallback(
@@ -413,25 +426,72 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
     [backend]
   );
 
-  // Automatically load the front card & prefetch upcoming thumbnails for silky-smooth swiping
+  const handleImageLoadError = useCallback(
+    (asset: MediaAsset) => {
+      // If a direct `ph://` image URI ever fails in expo-image on an exotic asset,
+      // transparently resolve its local file URI via Asset.getUri() and update state.
+      const currentUri = downloadStatesRef.current[asset.id]?.resolvedUri;
+      if (currentUri && currentUri.startsWith('file://')) {
+        return;
+      }
+      void resolveLocalFileUri(backend, asset).then((fileUri) => {
+        if (!fileUri) return;
+        setThumbnailUris((prev) => ({ ...prev, [asset.id]: fileUri }));
+        setDownloadStates((prev) => ({
+          ...prev,
+          [asset.id]: {
+            status: 'ready',
+            progress: 1,
+            resolvedUri: fileUri,
+          },
+        }));
+      });
+    },
+    [backend]
+  );
+
+  // Automatically load the front 3 cards & aggressively prefetch the next 10 thumbnails into memory
   useEffect(() => {
     if (deck.length === 0) {
       return;
     }
     let cancelled = false;
     const front = deck[0];
-    const upcoming = deck.slice(1, 5);
+    const preloadWindow = deck.slice(1, 3);
+    const upcomingThumbWindow = deck.slice(1, 11);
 
     const timer = setTimeout(() => {
       if (cancelled) return;
       void ensureAssetLoaded(front);
-      for (const item of upcoming) {
-        void ensureThumbnailLoaded(item);
+
+      // Pre-resolve the next 2 photos so they are already `ready` before the user swipes
+      for (const item of preloadWindow) {
+        if (item.mediaType === 'photo') {
+          void ensureAssetLoaded(item);
+        } else {
+          void ensureThumbnailLoaded(item);
+        }
       }
+
+      const prefetchUris: string[] = [];
+      for (const item of upcomingThumbWindow) {
+        void ensureThumbnailLoaded(item);
+        const existingThumb = thumbnailUrisRef.current[item.id];
+        if (existingThumb) {
+          prefetchUris.push(existingThumb);
+        } else if (backend === 'expo-media-library' && item.id.startsWith('ph://')) {
+          prefetchUris.push(item.id);
+        } else if (item.thumbnailUri || item.uri) {
+          prefetchUris.push(item.thumbnailUri || item.uri);
+        }
+      }
+
+      prefetchImagesIntoMemory(prefetchUris);
+
       if (backend === 'native-ios') {
         void prefetchUpcomingThumbnails(
           backend,
-          upcoming.map((item) => item.id)
+          upcomingThumbWindow.map((item) => item.id)
         );
       }
     }, 0);
@@ -713,6 +773,7 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       requestFallbackVideoUri,
       getLocalFileUri,
       toggleAssetFavorite,
+      handleImageLoadError,
       setSortMode,
       setMediaFilter,
       reshuffleDeck,
@@ -755,6 +816,7 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       requestFallbackVideoUri,
       getLocalFileUri,
       toggleAssetFavorite,
+      handleImageLoadError,
       setSortMode,
       setMediaFilter,
       reshuffleDeck,
