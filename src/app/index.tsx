@@ -84,6 +84,30 @@ export default function HomeSwipeScreen() {
   } | null>(null);
   const [videoResumeState, setVideoResumeState] = useState<VideoResumeState | null>(null);
   const fullscreenVideoIdRef = useRef<string | null>(null);
+  // Session-wide mute memory: once the user unmutes (or mutes) any video, all subsequent videos
+  // automatically inherit that state (while still respecting any explicit Settings toggle change).
+  const [sessionMuteState, setSessionMuteState] = useState<{
+    basePref: boolean;
+    muted: boolean;
+  }>(() => ({
+    basePref: preferences.videosMutedByDefault,
+    muted: preferences.videosMutedByDefault,
+  }));
+
+  const effectiveVideosMuted =
+    sessionMuteState.basePref === preferences.videosMutedByDefault
+      ? sessionMuteState.muted
+      : preferences.videosMutedByDefault;
+
+  const handleVideoMuteChange = useCallback(
+    (nextMuted: boolean) => {
+      setSessionMuteState({
+        basePref: preferences.videosMutedByDefault,
+        muted: nextMuted,
+      });
+    },
+    [preferences.videosMutedByDefault]
+  );
 
   const counterScale = useSharedValue(1);
   const counterAnimatedStyle = useAnimatedStyle(() => ({
@@ -157,6 +181,7 @@ export default function HomeSwipeScreen() {
       const closingId = fullscreenVideoIdRef.current;
       fullscreenVideoIdRef.current = null;
       setFullscreenVideo(null);
+      handleVideoMuteChange(muted);
       if (closingId) {
         setVideoResumeState({
           assetId: closingId,
@@ -166,7 +191,7 @@ export default function HomeSwipeScreen() {
         });
       }
     },
-    []
+    [handleVideoMuteChange]
   );
 
   const showTutorial =
@@ -434,13 +459,14 @@ export default function HomeSwipeScreen() {
             downloadStates={downloadStates}
             thumbnailUris={thumbnailUris}
             autoPlayVideos={preferences.autoPlayVideos}
-            videosMutedByDefault={preferences.videosMutedByDefault}
+            videosMutedByDefault={effectiveVideosMuted}
             isVideoFullscreenOpen={Boolean(fullscreenVideo) || showTutorial}
             videoResumeState={videoResumeState}
             onSwipeLeft={handleSwipeLeft}
             onSwipeRight={handleSwipeRight}
             onRetryDownload={handleRetryDownload}
             onOpenPanorama={handleOpenPanorama}
+            onVideoMuteChange={handleVideoMuteChange}
             onOpenFullscreenVideo={handleOpenFullscreenVideo}
             onRequestFallbackVideoUri={requestFallbackVideoUri}
             onImageLoadError={handleImageLoadError}
@@ -656,7 +682,8 @@ export default function HomeSwipeScreen() {
             : undefined
         }
         initialTime={fullscreenVideo?.initialTime ?? 0}
-        initialMuted={fullscreenVideo?.initialMuted ?? preferences.videosMutedByDefault}
+        initialMuted={fullscreenVideo?.initialMuted ?? effectiveVideosMuted}
+        onMuteChange={handleVideoMuteChange}
         onClose={handleCloseFullscreenVideo}
         onTrash={handleSwipeLeft}
         onKeep={handleSwipeRight}

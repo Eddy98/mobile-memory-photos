@@ -28,6 +28,7 @@ interface MediaCardContentProps {
   isPreviouslyReviewed: boolean;
   onRetryDownload?: () => void;
   onOpenPanorama?: () => void;
+  onVideoMuteChange?: (muted: boolean) => void;
   onOpenFullscreenVideo?: (snapshot: VideoPlaybackSnapshot) => void;
   onRequestFallbackVideoUri?: (stage: VideoFallbackStage) => Promise<string | null>;
   onImageLoadError?: () => void;
@@ -46,6 +47,7 @@ export const MediaCardContent = React.memo(function MediaCardContent({
   isPreviouslyReviewed,
   onRetryDownload,
   onOpenPanorama,
+  onVideoMuteChange,
   onOpenFullscreenVideo,
   onRequestFallbackVideoUri,
   onImageLoadError,
@@ -88,6 +90,7 @@ export const MediaCardContent = React.memo(function MediaCardContent({
           fallbackDuration={asset.duration}
           gestureLock={gestureLock}
           resumeState={videoResumeState}
+          onMuteChange={onVideoMuteChange}
           onOpenFullscreen={onOpenFullscreenVideo}
           onRequestFallbackUri={onRequestFallbackVideoUri}
         />

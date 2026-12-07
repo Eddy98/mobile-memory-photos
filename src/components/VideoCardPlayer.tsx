@@ -31,6 +31,7 @@ interface VideoCardPlayerProps {
   fallbackDuration: number;
   gestureLock?: SharedValue<boolean>;
   resumeState?: VideoResumeState | null;
+  onMuteChange?: (muted: boolean) => void;
   onOpenFullscreen?: (snapshot: VideoPlaybackSnapshot) => void;
   onRequestFallbackUri?: (stage: VideoFallbackStage) => Promise<string | null>;
 }
@@ -45,10 +46,12 @@ export function VideoCardPlayer({
   fallbackDuration,
   gestureLock,
   resumeState,
+  onMuteChange,
   onOpenFullscreen,
   onRequestFallbackUri,
 }: VideoCardPlayerProps) {
-  const [muted, setMuted] = useState(defaultMuted);
+  const [localMuted, setLocalMuted] = useState(defaultMuted);
+  const muted = onMuteChange ? defaultMuted : localMuted;
   const [currentSec, setCurrentSec] = useState(0);
   const [loadingStageLabel, setLoadingStageLabel] = useState<string | null>('Loading video…');
   const [failedMessage, setFailedMessage] = useState<string | null>(null);
@@ -203,6 +206,15 @@ export function VideoCardPlayer({
     }
   }, [effectivelyActive, autoPlay, status, player]);
 
+  // Keep native AVPlayer mute state synced with session mute preference
+  useEffect(() => {
+    try {
+      Reflect.set(player, 'muted', muted);
+    } catch {
+      // Non-fatal
+    }
+  }, [player, muted]);
+
   // Sync playback position & mute state when returning from VideoFullscreenViewer
   useEffect(() => {
     if (
@@ -214,7 +226,9 @@ export function VideoCardPlayer({
     }
     appliedResumeNonceRef.current = resumeState.nonce;
     const timer = setTimeout(() => {
-      setMuted(resumeState.muted);
+      if (!onMuteChange) {
+        setLocalMuted(resumeState.muted);
+      }
       setCurrentSec(resumeState.time);
       try {
         Reflect.set(player, 'muted', resumeState.muted);
@@ -224,7 +238,7 @@ export function VideoCardPlayer({
       }
     }, 0);
     return () => clearTimeout(timer);
-  }, [resumeState, assetId, player]);
+  }, [resumeState, assetId, player, onMuteChange]);
 
   useEffect(() => {
     const sub = player.addListener('timeUpdate', (payload) => {
@@ -252,9 +266,13 @@ export function VideoCardPlayer({
 
   const toggleMute = useCallback(() => {
     const nextMuted = !mutedRef.current;
-    setMuted(nextMuted);
+    if (onMuteChange) {
+      onMuteChange(nextMuted);
+    } else {
+      setLocalMuted(nextMuted);
+    }
     Reflect.set(player, 'muted', nextMuted);
-  }, [player]);
+  }, [player, onMuteChange]);
 
   const handleFullscreen = useCallback(() => {
     try {

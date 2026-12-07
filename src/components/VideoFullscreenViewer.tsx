@@ -22,6 +22,7 @@ interface VideoFullscreenViewerProps {
   videoUri?: string;
   initialTime?: number;
   initialMuted?: boolean;
+  onMuteChange?: (muted: boolean) => void;
   onClose: (resumeTime: number, muted: boolean) => void;
   onTrash: (asset: MediaAsset) => void;
   onKeep: (asset: MediaAsset) => void;
@@ -38,6 +39,7 @@ interface VideoFullscreenSessionProps {
   videoUri: string;
   initialTime: number;
   initialMuted: boolean;
+  onMuteChange?: (muted: boolean) => void;
   onClose: (resumeTime: number, muted: boolean) => void;
   onTrash: (asset: MediaAsset) => void;
   onKeep: (asset: MediaAsset) => void;
@@ -56,6 +58,7 @@ function VideoFullscreenSession({
   videoUri,
   initialTime,
   initialMuted,
+  onMuteChange,
   onClose,
   onTrash,
   onKeep,
@@ -263,8 +266,9 @@ function VideoFullscreenSession({
   const toggleMute = useCallback(() => {
     const nextMuted = !mutedRef.current;
     setMuted(nextMuted);
+    onMuteChange?.(nextMuted);
     Reflect.set(player, 'muted', nextMuted);
-  }, [player]);
+  }, [player, onMuteChange]);
 
   const cycleSpeed = useCallback(() => {
     const nextIdx = (speedIndex + 1) % SPEED_OPTIONS.length;
@@ -522,6 +526,7 @@ export function VideoFullscreenViewer({
   videoUri,
   initialTime = 0,
   initialMuted = true,
+  onMuteChange,
   onClose,
   onTrash,
   onKeep,
@@ -538,6 +543,7 @@ export function VideoFullscreenViewer({
       videoUri={videoUri}
       initialTime={initialTime}
       initialMuted={initialMuted}
+      onMuteChange={onMuteChange}
       onClose={onClose}
       onTrash={onTrash}
       onKeep={onKeep}

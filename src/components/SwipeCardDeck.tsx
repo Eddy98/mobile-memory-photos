@@ -47,6 +47,7 @@ interface SwipeCardDeckProps {
   onSwipeRight: (asset: MediaAsset) => void;
   onRetryDownload: (asset: MediaAsset) => void;
   onOpenPanorama: (asset: MediaAsset) => void;
+  onVideoMuteChange?: (muted: boolean) => void;
   onOpenFullscreenVideo?: (asset: MediaAsset, snapshot: VideoPlaybackSnapshot) => void;
   onRequestFallbackVideoUri?: (
     asset: MediaAsset,
@@ -179,6 +180,7 @@ interface DeckCardItemProps {
   ) => void;
   onRetryDownload: (asset: MediaAsset) => void;
   onOpenPanorama: (asset: MediaAsset) => void;
+  onVideoMuteChange?: (muted: boolean) => void;
   onOpenFullscreenVideo?: (asset: MediaAsset, snapshot: VideoPlaybackSnapshot) => void;
   onRequestFallbackVideoUri?: (
     asset: MediaAsset,
@@ -204,6 +206,7 @@ const DeckCardItem = React.memo(function DeckCardItem({
   onReleaseSwipe,
   onRetryDownload,
   onOpenPanorama,
+  onVideoMuteChange,
   onOpenFullscreenVideo,
   onRequestFallbackVideoUri,
   onImageLoadError,
@@ -434,6 +437,7 @@ const DeckCardItem = React.memo(function DeckCardItem({
           isPreviouslyReviewed={isPreviouslyReviewed}
           onRetryDownload={handleRetry}
           onOpenPanorama={handlePano}
+          onVideoMuteChange={onVideoMuteChange}
           onOpenFullscreenVideo={onOpenFullscreenVideo ? handleOpenFullscreen : undefined}
           onRequestFallbackVideoUri={onRequestFallbackVideoUri ? handleFallbackVideo : undefined}
           onImageLoadError={onImageLoadError ? handleImageError : undefined}
@@ -483,6 +487,7 @@ export const SwipeCardDeck = forwardRef<SwipeCardDeckRef, SwipeCardDeckProps>(
       onSwipeRight,
       onRetryDownload,
       onOpenPanorama,
+      onVideoMuteChange,
       onOpenFullscreenVideo,
       onRequestFallbackVideoUri,
       onImageLoadError,
@@ -607,6 +612,7 @@ export const SwipeCardDeck = forwardRef<SwipeCardDeckRef, SwipeCardDeckProps>(
             onReleaseSwipe={launchImmediateSwipe}
             onRetryDownload={onRetryDownload}
             onOpenPanorama={onOpenPanorama}
+            onVideoMuteChange={onVideoMuteChange}
             onOpenFullscreenVideo={onOpenFullscreenVideo}
             onRequestFallbackVideoUri={onRequestFallbackVideoUri}
             onImageLoadError={onImageLoadError}
