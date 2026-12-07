@@ -20,7 +20,12 @@ import {
   SwipeHistoryEntry,
 } from '../types/media';
 import { buildSwipeDeck, matchesMediaFilter } from '../utils/sorting';
+import { selectVideosToPreload } from '../utils/videoPreloadQueue';
 import { createDemoAssets } from '../services/demoAssets';
+import {
+  isNativeVideoPoolingSupported,
+  videoPreloadPool,
+} from '../services/videoPreloadPool';
 import {
   BatchDeleteOutcome,
   cancelAssetDownload,
@@ -131,6 +136,7 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
   const [sessionQueue, setSessionQueue] = useState<MediaAsset[]>([]);
   const [cursorIndex, setCursorIndex] = useState(0);
   const [queueEpoch, setQueueEpoch] = useState(0);
+  const [videoPoolResumeEpoch, setVideoPoolResumeEpoch] = useState(0);
 
   const [downloadStates, setDownloadStates] = useState<Record<string, AssetDownloadState>>({});
   const [thumbnailUris, setThumbnailUris] = useState<Record<string, string>>({});
@@ -307,6 +313,27 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       sub.remove();
     };
   }, [backend, permissionStatus, loadAssetsForBackend]);
+
+  // Free idle native video decoders when backgrounded; re-warm upcoming videos on resume
+  useEffect(() => {
+    if (!isNativeVideoPoolingSupported()) {
+      return;
+    }
+    let wasBackgrounded = false;
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'background') {
+        wasBackgrounded = true;
+        videoPreloadPool.clearUnclaimed();
+      } else if (nextState === 'active' && wasBackgrounded) {
+        wasBackgrounded = false;
+        setVideoPoolResumeEpoch((e) => e + 1);
+      }
+    });
+    return () => {
+      sub.remove();
+      videoPreloadPool.clearUnclaimed();
+    };
+  }, []);
 
   // Rebuild `sessionQueue` ONLY when library, sort mode, filter, shuffle seed, or explicit
   // queueEpoch changes (NEVER on normal swipes or Undo!).
@@ -619,6 +646,97 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
     };
   }, [visibleCards, sessionQueue, cursorIndex, backend, ensureAssetLoaded, ensureThumbnailLoaded]);
 
+  // Compact signature that changes ONLY when a video in the active + 12-card lookahead window
+  // gains a resolved URI or enters an error state (ignores noisy iCloud progress ticks).
+  const upcomingVideoUriSignature = useMemo(() => {
+    const end = Math.min(sessionQueue.length, cursorIndex + 13);
+    const parts: string[] = [];
+    for (let i = cursorIndex; i < end; i += 1) {
+      const item = sessionQueue[i];
+      if (item?.mediaType === 'video') {
+        const dl = downloadStates[item.id];
+        const resolved = dl?.resolvedUri ?? '';
+        const errFlag = dl?.status === 'error' ? 'e' : '';
+        parts.push(`${item.id}:${resolved}:${errFlag}`);
+      }
+    }
+    return parts.join('|');
+  }, [sessionQueue, cursorIndex, downloadStates]);
+
+  // Smart lookahead video preloading: keeps the next 3 upcoming videos pre-resolved AND
+  // pre-buffered in native AVPlayer / ExoPlayer decoders so swiping onto a video plays instantly.
+  useEffect(() => {
+    if (
+      sessionQueue.length === 0 ||
+      cursorIndex >= sessionQueue.length ||
+      upcomingVideoUriSignature.length === 0
+    ) {
+      videoPreloadPool.syncTargets([]);
+      return;
+    }
+
+    const targets = selectVideosToPreload({
+      sessionQueue,
+      cursorIndex,
+      downloadStates: downloadStatesRef.current,
+      allowICloudAutoDownload: preferences.downloadICloudOnCellular,
+    });
+
+    const poolRequests = targets
+      .filter((t) => Boolean(t.playableUri))
+      .map((t) => ({
+        assetId: t.asset.id,
+        uri: t.playableUri!,
+        isActive: t.isActive,
+        isLocal: t.isLocal,
+      }));
+
+    if (videoPoolResumeEpoch >= 0) {
+      videoPreloadPool.syncTargets(poolRequests, {
+        resolveFallbackUri: async (assetId: string) => {
+          const asset = assetById.get(assetId);
+          if (!asset) {
+            return null;
+          }
+          return await requestFallbackVideoUri(asset, 'export');
+        },
+      });
+    }
+
+    // Pre-resolve upcoming videos that need async URI export/download (e.g. Slo-Mo or up to
+    // 1 upcoming iCloud video when auto-download is enabled), after a brief grace delay so the
+    // currently visible card always gets priority.
+    const upcomingNeedingResolve = targets.filter((t) => !t.isActive && t.needsAssetResolution);
+    if (upcomingNeedingResolve.length === 0) {
+      return;
+    }
+
+    let cancelled = false;
+    const resolveTimer = setTimeout(() => {
+      if (cancelled) return;
+      void (async () => {
+        for (const target of upcomingNeedingResolve) {
+          if (cancelled) return;
+          await ensureAssetLoaded(target.asset);
+        }
+      })();
+    }, 180);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(resolveTimer);
+    };
+  }, [
+    sessionQueue,
+    cursorIndex,
+    upcomingVideoUriSignature,
+    preferences.downloadICloudOnCellular,
+    videoPoolResumeEpoch,
+    assetById,
+    ensureAssetLoaded,
+    requestFallbackVideoUri,
+  ]);
+
   const requestPermission = useCallback(async () => {
     const status = await requestLibraryPermission(backend);
     setPermissionStatus(status);
@@ -635,6 +753,7 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
   }, [backend, loadAssetsForBackend]);
 
   const enterDemoMode = useCallback(() => {
+    videoPreloadPool.clearUnclaimed();
     setBackend('demo');
     setPermissionStatus('granted');
     historyRef.current = [];
@@ -645,6 +764,7 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
   }, [loadAssetsForBackend]);
 
   const exitDemoMode = useCallback(async () => {
+    videoPreloadPool.clearUnclaimed();
     const realBackend = detectBestBackend();
     setBackend(realBackend);
     historyRef.current = [];
@@ -927,6 +1047,7 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
   }, [schedulePersist]);
 
   const clearAppCache = useCallback(async () => {
+    videoPreloadPool.clearUnclaimed();
     await clearTemporaryMediaCache(backend);
     setDownloadStates({});
     if (backend !== 'demo') {

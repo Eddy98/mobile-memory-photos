@@ -65,6 +65,11 @@ export const MediaCardContent = React.memo(function MediaCardContent({
   const isPhImage = Boolean(imageUri && imageUri.startsWith('ph://'));
 
   const playableVideoUri = resolvedUri || asset.videoUri;
+  const isLocalVideo =
+    !asset.isInCloud ||
+    Boolean(
+      resolvedUri && (resolvedUri.startsWith('file://') || resolvedUri.startsWith('ph://'))
+    );
   const canPlayVideo =
     isVideo &&
     isActive &&
@@ -83,6 +88,8 @@ export const MediaCardContent = React.memo(function MediaCardContent({
           key={asset.id}
           assetId={asset.id}
           uri={playableVideoUri}
+          posterUri={imageUri || undefined}
+          isLocal={isLocalVideo}
           isActive={isActive}
           isFullscreenOpen={isVideoFullscreenOpen}
           autoPlay={autoPlayVideos}

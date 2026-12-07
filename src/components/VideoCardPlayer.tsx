@@ -2,9 +2,15 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SharedValue } from 'react-native-reanimated';
 import { useEvent } from 'expo';
+import { Image } from 'expo-image';
 import { useVideoPlayer, VideoView } from 'expo-video';
+import type { VideoPlayer, VideoPlayerStatus } from 'expo-video';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, RADIUS } from '../theme/colors';
+import {
+  isNativeVideoPoolingSupported,
+  videoPreloadPool,
+} from '../services/videoPreloadPool';
 import { VideoScrubberBar } from './VideoScrubberBar';
 
 export type VideoFallbackStage = 'export' | 'cacheCopy';
@@ -24,6 +30,8 @@ export interface VideoResumeState {
 interface VideoCardPlayerProps {
   assetId: string;
   uri: string;
+  posterUri?: string;
+  isLocal?: boolean;
   isActive: boolean;
   isFullscreenOpen?: boolean;
   autoPlay: boolean;
@@ -36,9 +44,23 @@ interface VideoCardPlayerProps {
   onRequestFallbackUri?: (stage: VideoFallbackStage) => Promise<string | null>;
 }
 
-export function VideoCardPlayer({
+interface VideoCardPlayerViewProps extends VideoCardPlayerProps {
+  player: VideoPlayer;
+  isPooled: boolean;
+  preloadedReadyOrInFlight: boolean;
+  initialLoadedUri: string;
+  initialStatus: VideoPlayerStatus;
+}
+
+function VideoCardPlayerView({
   assetId,
   uri,
+  posterUri,
+  player,
+  isPooled,
+  preloadedReadyOrInFlight,
+  initialLoadedUri,
+  initialStatus,
   isActive,
   isFullscreenOpen = false,
   autoPlay,
@@ -49,16 +71,23 @@ export function VideoCardPlayer({
   onMuteChange,
   onOpenFullscreen,
   onRequestFallbackUri,
-}: VideoCardPlayerProps) {
+}: VideoCardPlayerViewProps) {
   const [localMuted, setLocalMuted] = useState(defaultMuted);
   const muted = onMuteChange ? defaultMuted : localMuted;
   const [currentSec, setCurrentSec] = useState(0);
-  const [loadingStageLabel, setLoadingStageLabel] = useState<string | null>('Loading video…');
+  const [firstFrameRendered, setFirstFrameRendered] = useState(false);
+  const [readySnapshotSynced, setReadySnapshotSynced] = useState(
+    () => preloadedReadyOrInFlight && initialStatus === 'readyToPlay'
+  );
+  const [loadingStageLabel, setLoadingStageLabel] = useState<string | null>(() =>
+    preloadedReadyOrInFlight && initialStatus === 'readyToPlay' ? null : 'Loading video…'
+  );
   const [failedMessage, setFailedMessage] = useState<string | null>(null);
 
   const effectivelyActive = isActive && !isFullscreenOpen;
 
-  const activeUriRef = useRef(uri);
+  const activeUriRef = useRef(preloadedReadyOrInFlight ? initialLoadedUri : uri);
+  const consumedPreloadRef = useRef(false);
   const fallbackStepRef = useRef<0 | 1 | 2>(0);
   const isAdvancingStageRef = useRef(false);
   const userPausedRef = useRef(false);
@@ -82,39 +111,45 @@ export function VideoCardPlayer({
     mutedRef.current = muted;
   }, [muted]);
 
-  // Initialize with `null` so we explicitly await `replaceAsync` (the official expo-video
-  // pattern for async `ph://` PhotoKit URLs — avoids unobserved Swift init Task drops).
-  const player = useVideoPlayer(null, (instance) => {
-    instance.loop = true;
-    instance.muted = defaultMuted;
-    instance.timeUpdateEventInterval = 0.2;
-  });
-
   const { isPlaying } = useEvent(player, 'playingChange', {
     isPlaying: player.playing,
   });
 
   const { status, error: statusError } = useEvent(player, 'statusChange', {
-    status: player.status,
+    status: initialStatus,
     error: undefined,
   });
 
   const loadIntoPlayer = useCallback(
     async (targetUri: string, label: string): Promise<boolean> => {
       activeUriRef.current = targetUri;
+      setReadySnapshotSynced(false);
       setLoadingStageLabel(label);
       setFailedMessage(null);
+      if (isPooled) {
+        videoPreloadPool.notifyDisplayLoad(assetId, player, targetUri, 'loading');
+      }
       try {
         await player.replaceAsync({ uri: targetUri });
+        if (player.status === 'readyToPlay') {
+          setReadySnapshotSynced(true);
+          setLoadingStageLabel(null);
+          if (isPooled) {
+            videoPreloadPool.notifyDisplayLoad(assetId, player, targetUri, 'ready');
+          }
+        }
         if (isActiveRef.current && autoPlayRef.current && !userPausedRef.current) {
           player.play();
         }
         return true;
       } catch {
+        if (isPooled) {
+          videoPreloadPool.notifyDisplayLoad(assetId, player, targetUri, 'error');
+        }
         return false;
       }
     },
-    [player]
+    [assetId, isPooled, player]
   );
 
   const advanceFallbackStage = useCallback(
@@ -157,11 +192,46 @@ export function VideoCardPlayer({
     [onRequestFallbackUri, loadIntoPlayer]
   );
 
-  // Initial explicit async load when the card mounts with its primary URI
+  // Initial load — fast-paths directly into playback when the preload pool already loaded this URI!
   useEffect(() => {
     let cancelled = false;
     fallbackStepRef.current = 0;
     userPausedRef.current = false;
+
+    const currentPlayerStatus = player.status;
+    if (
+      !consumedPreloadRef.current &&
+      preloadedReadyOrInFlight &&
+      initialLoadedUri === uri &&
+      (currentPlayerStatus === 'readyToPlay' || currentPlayerStatus === 'loading')
+    ) {
+      consumedPreloadRef.current = true;
+      activeUriRef.current = uri;
+      try {
+        Reflect.set(player, 'loop', true);
+        Reflect.set(player, 'muted', mutedRef.current);
+        Reflect.set(player, 'timeUpdateEventInterval', isActiveRef.current ? 0.2 : 0);
+      } catch {
+        // Non-fatal
+      }
+
+      if (currentPlayerStatus === 'readyToPlay') {
+        const timer = setTimeout(() => {
+          setReadySnapshotSynced(true);
+          setLoadingStageLabel(null);
+          setFailedMessage(null);
+        }, 0);
+        if (isActiveRef.current && autoPlayRef.current && !userPausedRef.current) {
+          player.play();
+        }
+        return () => clearTimeout(timer);
+      }
+
+      // Still finishing its in-flight background preload — statusChange effect will auto-play it!
+      return;
+    }
+
+    consumedPreloadRef.current = true;
 
     const start = async () => {
       const ok = await loadIntoPlayer(uri, 'Loading video…');
@@ -174,11 +244,21 @@ export function VideoCardPlayer({
     return () => {
       cancelled = true;
     };
-  }, [uri, loadIntoPlayer, advanceFallbackStage]);
+  }, [
+    uri,
+    preloadedReadyOrInFlight,
+    initialLoadedUri,
+    player,
+    loadIntoPlayer,
+    advanceFallbackStage,
+  ]);
 
   // React to player status transitions
   useEffect(() => {
     if (status === 'readyToPlay') {
+      if (isPooled) {
+        videoPreloadPool.notifyDisplayLoad(assetId, player, activeUriRef.current, 'ready');
+      }
       const timer = setTimeout(() => {
         setLoadingStageLabel(null);
         setFailedMessage(null);
@@ -190,18 +270,39 @@ export function VideoCardPlayer({
     }
 
     if (status === 'error') {
+      if (isPooled) {
+        videoPreloadPool.notifyDisplayLoad(assetId, player, activeUriRef.current, 'error');
+      }
       const timer = setTimeout(() => {
         void advanceFallbackStage(statusError?.message);
       }, 0);
       return () => clearTimeout(timer);
     }
-  }, [status, statusError, effectivelyActive, autoPlay, player, advanceFallbackStage]);
+  }, [
+    assetId,
+    isPooled,
+    status,
+    statusError,
+    effectivelyActive,
+    autoPlay,
+    player,
+    advanceFallbackStage,
+  ]);
 
-  // Pause immediately when card is inactive OR while our fullscreen viewer is open
+  // Pause immediately & silence timer events when inactive OR while fullscreen viewer is open
   useEffect(() => {
+    try {
+      Reflect.set(player, 'timeUpdateEventInterval', effectivelyActive ? 0.2 : 0);
+    } catch {
+      // Non-fatal
+    }
     if (!effectivelyActive) {
       player.pause();
-    } else if (autoPlay && !userPausedRef.current && status === 'readyToPlay') {
+    } else if (
+      autoPlay &&
+      !userPausedRef.current &&
+      (status === 'readyToPlay' || player.status === 'readyToPlay')
+    ) {
       player.play();
     }
   }, [effectivelyActive, autoPlay, status, player]);
@@ -250,6 +351,10 @@ export function VideoCardPlayer({
   }, [player]);
 
   const totalDuration = player.duration > 0 ? player.duration : fallbackDuration;
+
+  const handleFirstFrameRender = useCallback(() => {
+    setFirstFrameRendered(true);
+  }, []);
 
   const togglePlay = useCallback(() => {
     if (loadingStageLabel) {
@@ -357,16 +462,35 @@ export function VideoCardPlayer({
     });
   }, [uri, loadIntoPlayer, advanceFallbackStage]);
 
-  const isLoading = Boolean(loadingStageLabel) || status === 'loading';
+  const effectiveStatus =
+    readySnapshotSynced && status === 'loading' ? 'readyToPlay' : status;
+  const isLoading = !isPlaying && (Boolean(loadingStageLabel) || effectiveStatus === 'loading');
+  const showPosterBehind = Boolean(posterUri) && !firstFrameRendered && !(isPlaying && currentSec > 0.05);
+  const isPhPoster = Boolean(posterUri && posterUri.startsWith('ph://'));
 
   return (
     <View style={styles.container}>
+      {/* Keep crisp cached poster behind transparent VideoView until first video frame paints (0ms black flash) */}
+      {showPosterBehind && posterUri ? (
+        <Image
+          source={{ uri: posterUri }}
+          recyclingKey={assetId}
+          cachePolicy={isPhPoster ? 'memory' : 'memory-disk'}
+          allowDownscaling={!isPhPoster}
+          contentFit="contain"
+          transition={0}
+          style={styles.posterImage}
+        />
+      ) : null}
+
       <VideoView
         player={player}
         style={styles.video}
         contentFit="contain"
         nativeControls={false}
         fullscreenOptions={{ enable: false }}
+        allowsVideoFrameAnalysis={false}
+        onFirstFrameRender={handleFirstFrameRender}
         playsInline
       />
 
@@ -451,6 +575,56 @@ export function VideoCardPlayer({
   );
 }
 
+function NativePooledVideoPlayer(props: VideoCardPlayerProps) {
+  const { assetId, uri, isLocal = true } = props;
+  const [session] = useState(() => videoPreloadPool.acquireForDisplay(assetId, uri, isLocal));
+
+  useEffect(() => {
+    videoPreloadPool.claim(assetId, session.player);
+    return () => {
+      videoPreloadPool.releaseClaim(assetId, session.player);
+    };
+  }, [assetId, session.player]);
+
+  return (
+    <VideoCardPlayerView
+      {...props}
+      player={session.player}
+      isPooled
+      preloadedReadyOrInFlight={session.alreadyLoadingOrReady}
+      initialLoadedUri={session.loadedUri}
+      initialStatus={session.initialStatus}
+    />
+  );
+}
+
+function WebStandaloneVideoPlayer(props: VideoCardPlayerProps) {
+  const { defaultMuted } = props;
+  const player = useVideoPlayer(null, (instance) => {
+    instance.loop = true;
+    instance.muted = defaultMuted;
+    instance.timeUpdateEventInterval = 0.2;
+  });
+
+  return (
+    <VideoCardPlayerView
+      {...props}
+      player={player}
+      isPooled={false}
+      preloadedReadyOrInFlight={false}
+      initialLoadedUri=""
+      initialStatus={player.status}
+    />
+  );
+}
+
+export function VideoCardPlayer(props: VideoCardPlayerProps) {
+  if (isNativeVideoPoolingSupported()) {
+    return <NativePooledVideoPlayer {...props} />;
+  }
+  return <WebStandaloneVideoPlayer {...props} />;
+}
+
 const styles = StyleSheet.create({
   container: {
     position: 'absolute',
@@ -459,6 +633,15 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
     backgroundColor: COLORS.black,
+  },
+  posterImage: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    width: '100%',
+    height: '100%',
   },
   video: {
     flex: 1,

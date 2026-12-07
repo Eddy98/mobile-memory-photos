@@ -384,6 +384,7 @@ function VideoFullscreenSession({
             contentFit="contain"
             nativeControls={false}
             fullscreenOptions={{ enable: false }}
+            allowsVideoFrameAnalysis={false}
             playsInline
           />
 
