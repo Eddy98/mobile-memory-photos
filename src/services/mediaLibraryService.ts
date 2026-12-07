@@ -7,7 +7,6 @@ import {
   getPhotoCleanerNativeModule,
   isNativePhotoCleanerAvailable,
   NativeMediaAssetRecord,
-  NativeVisualDuplicatePair,
 } from '../../modules/photo-cleaner-native';
 import {
   LibraryPermissionStatus,
@@ -658,62 +657,6 @@ export async function deleteAssetsInBatch(
       cancelled,
       error: message,
     };
-  }
-}
-
-/**
- * Runs native Swift 2-stage visual duplicate detection (64x64 Color+Luminance dHash +
- * Apple Vision AI FeaturePrint verification) on the App Store build.
- */
-export async function findNativeVisualDuplicates(
-  backend: MediaBackendMode,
-  assetIds: string[]
-): Promise<NativeVisualDuplicatePair[]> {
-  if (backend !== 'native-ios' || assetIds.length < 2) {
-    return [];
-  }
-  const native = getPhotoCleanerNativeModule();
-  if (!native) {
-    return [];
-  }
-  try {
-    return await native.findVisualDuplicatesAsync(assetIds);
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Generates an expo-image ThumbHash perceptual fingerprint for a single iOS `ph://` photo
- * in Expo Go (loads the image ref, extracts its 25-byte LPQ-DCT ThumbHash, and immediately
- * releases the native ImageRef so RAM stays flat).
- */
-export async function computeExpoGoThumbhash(asset: MediaAsset): Promise<string | null> {
-  if (Platform.OS === 'web') {
-    return null;
-  }
-  const sourceUri = asset.uri || asset.thumbnailUri || toPhUri(asset.id);
-  if (!sourceUri) {
-    return null;
-  }
-  let imageRef: Awaited<ReturnType<typeof Image.loadAsync>> | null = null;
-  try {
-    imageRef = await Image.loadAsync({ uri: sourceUri }, { maxWidth: 64, maxHeight: 64 });
-    if (!imageRef) {
-      return null;
-    }
-    const thumbhash = await Image.generateThumbhashAsync(imageRef);
-    return typeof thumbhash === 'string' && thumbhash.length >= 8 ? thumbhash : null;
-  } catch {
-    return null;
-  } finally {
-    if (imageRef && typeof imageRef.release === 'function') {
-      try {
-        imageRef.release();
-      } catch {
-        // Non-fatal
-      }
-    }
   }
 }
 

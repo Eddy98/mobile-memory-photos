@@ -13,7 +13,7 @@ Pod::Spec.new do |s|
   s.platforms      = { :ios => '16.4' }
   s.source         = { :git => '' }
   s.static_framework = true
-  s.frameworks     = 'Photos', 'PhotosUI', 'AVFoundation', 'UIKit', 'ImageIO', 'Vision'
+  s.frameworks     = 'Photos', 'PhotosUI', 'AVFoundation', 'UIKit', 'ImageIO'
 
   s.dependency 'ExpoModulesCore'
 

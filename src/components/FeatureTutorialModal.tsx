@@ -26,7 +26,6 @@ interface TutorialStep {
     | 'swipe'
     | 'trash'
     | 'sort'
-    | 'duplicates'
     | 'media'
     | 'privacy';
 }
@@ -34,7 +33,7 @@ interface TutorialStep {
 const TUTORIAL_STEPS: TutorialStep[] = [
   {
     id: 'swipe',
-    eyebrow: 'STEP 1 OF 6 • CORE GESTURES',
+    eyebrow: 'STEP 1 OF 5 • CORE GESTURES',
     title: 'Swipe to Clean Fast',
     subtitle:
       'Sort hundreds of photos and videos in minutes using effortless Tinder-style swipes or the bottom action buttons.',
@@ -64,7 +63,7 @@ const TUTORIAL_STEPS: TutorialStep[] = [
   },
   {
     id: 'trash',
-    eyebrow: 'STEP 2 OF 6 • ZERO ACCIDENTS',
+    eyebrow: 'STEP 2 OF 5 • ZERO ACCIDENTS',
     title: 'Safe Batch Deletion',
     subtitle:
       'Swiping left never deletes anything right away — review every staged photo and confirm deletion in one single tap.',
@@ -93,38 +92,8 @@ const TUTORIAL_STEPS: TutorialStep[] = [
     ],
   },
   {
-    id: 'duplicates',
-    eyebrow: 'STEP 3 OF 6 • NEW FEATURE',
-    title: 'Duplicate Photo Cleaner',
-    subtitle:
-      'Automatically finds exact photo copies and rapid repeated bursts so you can clear clutter in seconds.',
-    accent: COLORS.accent,
-    icon: 'copy-outline',
-    visual: 'duplicates',
-    highlights: [
-      {
-        icon: 'star',
-        color: COLORS.keep,
-        label: 'Smart Best-Shot Pick',
-        detail: 'Automatically highlights your favorited, sharpest, highest-resolution shot.',
-      },
-      {
-        icon: 'sparkles-outline',
-        color: COLORS.cloud,
-        label: 'Keep Best, Trash Repeats',
-        detail: 'Keep the best shot (or tap to pick your own) and stage all repeats in one tap.',
-      },
-      {
-        icon: 'trash-outline',
-        color: COLORS.trash,
-        label: 'Or Trash the Entire Set',
-        detail: 'None of the shots turned out well? Stage every photo in the duplicate set together.',
-      },
-    ],
-  },
-  {
     id: 'sort',
-    eyebrow: 'STEP 4 OF 6 • SMART ORGANIZATION',
+    eyebrow: 'STEP 3 OF 5 • SMART ORGANIZATION',
     title: 'Sort & Filter Your Way',
     subtitle:
       'Jump straight to your biggest storage hogs, oldest memories, or browse randomly with Complete Shuffle.',
@@ -154,7 +123,7 @@ const TUTORIAL_STEPS: TutorialStep[] = [
   },
   {
     id: 'media',
-    eyebrow: 'STEP 5 OF 6 • RICH MEDIA TOOLS',
+    eyebrow: 'STEP 4 OF 5 • RICH MEDIA TOOLS',
     title: 'Videos, Panoramas & Info',
     subtitle:
       'Every photo is displayed full-frame without cropping, plus dedicated controls for videos, panoramas, sharing, and favorites.',
@@ -184,7 +153,7 @@ const TUTORIAL_STEPS: TutorialStep[] = [
   },
   {
     id: 'privacy',
-    eyebrow: 'STEP 6 OF 6 • 100% PRIVATE',
+    eyebrow: 'STEP 5 OF 5 • 100% PRIVATE',
     title: 'Free & On-Device Forever',
     subtitle:
       'Your memories belong strictly to you. SwipeClean runs 100% locally on your iPhone with zero compromises.',
@@ -202,7 +171,7 @@ const TUTORIAL_STEPS: TutorialStep[] = [
         icon: 'ban-outline',
         color: COLORS.cloud,
         label: 'No Ads, No Subscriptions',
-        detail: 'Every feature — including Duplicates, Videos, and iCloud support — is completely free.',
+        detail: 'Every feature — including Videos, Panoramas, and iCloud support — is completely free.',
       },
       {
         icon: 'help-circle-outline',
@@ -229,28 +198,6 @@ function StepVisualBanner({ step }: { step: TutorialStep }) {
         <View style={[styles.miniPill, styles.miniPillKeep]}>
           <Text style={[styles.miniPillText, { color: '#A7F3D0' }]}>KEEP</Text>
           <Ionicons name="arrow-forward" size={14} color={COLORS.keep} />
-        </View>
-      </View>
-    );
-  }
-
-  if (step.visual === 'duplicates') {
-    return (
-      <View style={styles.visualStage}>
-        <View style={[styles.dupMiniTile, styles.dupMiniBest]}>
-          <View style={styles.dupMiniStar}>
-            <Ionicons name="star" size={9} color={COLORS.background} />
-            <Text style={styles.dupMiniStarText}>BEST</Text>
-          </View>
-          <Ionicons name="image" size={22} color={COLORS.keep} />
-        </View>
-        <View style={[styles.dupMiniTile, styles.dupMiniRepeat]}>
-          <Ionicons name="trash" size={14} color={COLORS.trash} />
-          <Text style={styles.dupMiniSub}>Copy</Text>
-        </View>
-        <View style={[styles.dupMiniTile, styles.dupMiniRepeat]}>
-          <Ionicons name="trash" size={14} color={COLORS.trash} />
-          <Text style={styles.dupMiniSub}>Burst</Text>
         </View>
       </View>
     );
@@ -524,42 +471,6 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '900',
     letterSpacing: 0.6,
-  },
-  dupMiniTile: {
-    width: 68,
-    height: 82,
-    borderRadius: 12,
-    backgroundColor: COLORS.surfaceElevated,
-    borderWidth: 1.5,
-    justifyContent: 'center',
-    alignItems: 'center',
-    gap: 4,
-  },
-  dupMiniBest: {
-    borderColor: COLORS.keep,
-  },
-  dupMiniRepeat: {
-    borderColor: COLORS.trashBorder,
-    opacity: 0.85,
-  },
-  dupMiniStar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 2,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: RADIUS.pill,
-    backgroundColor: COLORS.keep,
-  },
-  dupMiniStarText: {
-    color: COLORS.background,
-    fontSize: 8.5,
-    fontWeight: '900',
-  },
-  dupMiniSub: {
-    color: '#FECACA',
-    fontSize: 10,
-    fontWeight: '700',
   },
   visualChipsWrap: {
     minHeight: 112,

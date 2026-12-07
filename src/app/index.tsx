@@ -50,7 +50,6 @@ export default function HomeSwipeScreen() {
     isAssetReviewed,
     undoCount,
     canUndo,
-    duplicateGroups,
     preferences,
     downloadStates,
     thumbnailUris,
@@ -348,36 +347,6 @@ export default function HomeSwipeScreen() {
               )}
             </Pressable>
           </Animated.View>
-
-          <Pressable
-            style={[
-              styles.iconButton,
-              duplicateGroups.length > 0 && styles.duplicatesIconBtnActive,
-            ]}
-            onPress={() => {
-              triggerHaptic('selection', preferences.hapticsEnabled);
-              router.push('/duplicates');
-            }}
-            accessibilityRole="button"
-            accessibilityLabel={
-              duplicateGroups.length > 0
-                ? `Review ${duplicateGroups.length} duplicate photo sets`
-                : 'Open duplicate photos finder'
-            }
-          >
-            <Ionicons
-              name="copy-outline"
-              size={18}
-              color={duplicateGroups.length > 0 ? '#C7D2FE' : COLORS.textPrimary}
-            />
-            {duplicateGroups.length > 0 && (
-              <View style={styles.duplicatesBadge}>
-                <Text style={styles.duplicatesBadgeText}>
-                  {duplicateGroups.length > 99 ? '99+' : duplicateGroups.length}
-                </Text>
-              </View>
-            )}
-          </Pressable>
 
           <Pressable
             style={styles.iconButton}
@@ -799,30 +768,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     position: 'relative',
-  },
-  duplicatesIconBtnActive: {
-    backgroundColor: 'rgba(99, 102, 241, 0.2)',
-    borderColor: 'rgba(129, 140, 248, 0.5)',
-  },
-  duplicatesBadge: {
-    position: 'absolute',
-    top: -4,
-    right: -4,
-    minWidth: 18,
-    height: 18,
-    paddingHorizontal: 4,
-    borderRadius: 9,
-    backgroundColor: COLORS.accent,
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderWidth: 1.5,
-    borderColor: COLORS.background,
-  },
-  duplicatesBadgeText: {
-    color: COLORS.white,
-    fontSize: 9.5,
-    fontWeight: '900',
-    fontVariant: ['tabular-nums'],
   },
   statsStrip: {
     flexDirection: 'row',

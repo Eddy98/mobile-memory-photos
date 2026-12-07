@@ -188,10 +188,6 @@ In **App Store Connect → Distribution → iOS App → 1.0 Prepare for Submissi
   • Full-frame uncropped photo viewing plus an interactive Pan & Zoom Panorama Viewer.
   • Built-in video playback with timeline scrubbing, skip controls, and fullscreen mode.
 
-  DUPLICATE & REPEATED PHOTO CLEANER
-  • Automatically groups exact photo copies, rapid burst retakes, and visually identical duplicates (on-device Deep Visual Scan).
-  • Smart Best-Shot picker lets you keep the sharpest photo and trash repeats in one tap — or trash the entire set together if none are worth keeping.
-
   SAFE BATCH DELETION — ZERO ACCIDENTS
   • Swiping left never deletes immediately. Items collect in your Review Trash Bin until you're ready to delete them all in one single iOS confirmation prompt.
   • Watch your live storage savings grow in real time, both for the current session and all-time.

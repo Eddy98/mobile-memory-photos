@@ -24,8 +24,6 @@ export default function SettingsScreen() {
     permissionStatus,
     allAssets,
     reviewedCount,
-    duplicateGroups,
-    duplicateReclaimableBytes,
     pendingDeletes,
     pendingFreedBytes,
     lifetimeFreedBytes,
@@ -156,22 +154,9 @@ export default function SettingsScreen() {
         <Text style={styles.sectionTitle}>LIBRARY & STORAGE</Text>
         <View style={styles.cardGroup}>
           <ActionRow
-            icon="copy-outline"
-            title="Review Duplicate Photos"
-            subtitle={
-              duplicateGroups.length > 0
-                ? `${duplicateGroups.length} ${duplicateGroups.length === 1 ? 'set' : 'sets'} detected • up to ${formatBytes(duplicateReclaimableBytes)} reclaimable`
-                : 'Find exact copies and rapid repeated shots'
-            }
-            onPress={() => {
-              triggerHaptic('selection', preferences.hapticsEnabled);
-              router.replace('/duplicates');
-            }}
-          />
-          <ActionRow
             icon="book-outline"
             title="Replay App Tutorial"
-            subtitle="View the 6-step guide to all SwipeClean features"
+            subtitle="View the 5-step guide to all SwipeClean features"
             onPress={() => {
               triggerHaptic('selection', preferences.hapticsEnabled);
               updatePreferences({ hasCompletedTutorial: false });
