@@ -39,6 +39,13 @@ export interface AssetDownloadProgressEvent {
   progress: number;
 }
 
+export interface NativeVisualDuplicatePair {
+  a: string;
+  b: string;
+  kind: 'exact' | 'visual';
+  distance: number;
+}
+
 interface PhotoCleanerNativeInterface {
   getAuthorizationStatusAsync(): Promise<'granted' | 'limited' | 'denied' | 'undetermined'>;
   requestAuthorizationAsync(): Promise<'granted' | 'limited' | 'denied' | 'undetermined'>;
@@ -63,7 +70,7 @@ interface PhotoCleanerNativeInterface {
   deleteAssetsBatchAsync(assetIds: string[]): Promise<NativeBatchDeleteResult>;
   setFavoriteAsync(assetId: string, isFavorite: boolean): Promise<boolean>;
   resolveShareFileUriAsync(assetId: string): Promise<string | null>;
-  computeVisualFingerprintsAsync(assetIds: string[]): Promise<Record<string, string>>;
+  findVisualDuplicatesAsync(assetIds: string[]): Promise<NativeVisualDuplicatePair[]>;
   clearTempCacheAsync(): Promise<boolean>;
   addListener?(
     eventName: 'onAssetDownloadProgress',

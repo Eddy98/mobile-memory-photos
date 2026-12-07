@@ -21,16 +21,21 @@ import {
   SwipeHistoryEntry,
 } from '../types/media';
 import { buildSwipeDeck, matchesMediaFilter } from '../utils/sorting';
-import { findDuplicatePhotoGroups } from '../utils/duplicateDetection';
+import {
+  findDuplicatePhotoGroups,
+  selectVisualCandidatePhotoIds,
+  VerifiedVisualPair,
+} from '../utils/duplicateDetection';
 import { createDemoAssets } from '../services/demoAssets';
 import {
   BatchDeleteOutcome,
   cancelAssetDownload,
   clearTemporaryMediaCache,
-  computeVisualFingerprints,
+  computeExpoGoThumbhash,
   deleteAssetsInBatch,
   detectBestBackend,
   fetchAllLibraryAssets,
+  findNativeVisualDuplicates,
   getAssetThumbnailUri,
   getLibraryPermissionStatus,
   MediaBackendMode,
@@ -88,6 +93,7 @@ export interface CleanerContextValue {
   stageMultipleForDelete: (assets: MediaAsset[]) => void;
   keepAllInDuplicateGroup: (assets: MediaAsset[]) => void;
   runDeepVisualDuplicateScan: () => Promise<number>;
+  cancelVisualDuplicateScan: () => void;
   undoLastSwipe: () => SwipeHistoryEntry | null;
   restoreFromTrash: (assetId: string) => void;
   clearTrashBin: () => void;
@@ -148,13 +154,15 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
   const [lastDeletionSummary, setLastDeletionSummary] =
     useState<SessionDeletionSummary | null>(null);
   const [dismissedDuplicateIds, setDismissedDuplicateIds] = useState<Set<string>>(() => new Set());
-  const [visualHashes, setVisualHashes] = useState<Record<string, string>>({});
+  const [verifiedVisualPairs, setVerifiedVisualPairs] = useState<VerifiedVisualPair[]>([]);
+  const [expoGoThumbhashes, setExpoGoThumbhashes] = useState<Record<string, string>>({});
   const [isScanningVisualDuplicates, setIsScanningVisualDuplicates] = useState(false);
   const [visualScanProgress, setVisualScanProgress] = useState<{
     scanned: number;
     total: number;
   } | null>(null);
   const [hasCompletedVisualScan, setHasCompletedVisualScan] = useState(false);
+  const cancelVisualScanRef = useRef(false);
 
   const isHydratedRef = useRef(false);
   const inflightThumbnailsRef = useRef<Set<string>>(new Set());
@@ -404,9 +412,10 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       allAssets,
       pendingDeleteIds: new Set(pendingDeleteIds),
       dismissedAssetIds: dismissedDuplicateIds,
-      visualHashes: Object.keys(visualHashes).length > 0 ? visualHashes : undefined,
+      verifiedVisualPairs: verifiedVisualPairs.length > 0 ? verifiedVisualPairs : undefined,
+      thumbhashes: Object.keys(expoGoThumbhashes).length > 0 ? expoGoThumbhashes : undefined,
     });
-  }, [allAssets, pendingDeleteIds, dismissedDuplicateIds, visualHashes]);
+  }, [allAssets, pendingDeleteIds, dismissedDuplicateIds, verifiedVisualPairs, expoGoThumbhashes]);
 
   const duplicateReclaimableBytes = useMemo(
     () => duplicateGroups.reduce((acc, group) => acc + group.reclaimableBytes, 0),
@@ -673,7 +682,8 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
     historyRef.current = [];
     sessionShownIdsRef.current = new Set();
     setDismissedDuplicateIds(new Set());
-    setVisualHashes({});
+    setVerifiedVisualPairs([]);
+    setExpoGoThumbhashes({});
     setHasCompletedVisualScan(false);
     setUndoCount(0);
     setDownloadStates({});
@@ -686,7 +696,8 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
     historyRef.current = [];
     sessionShownIdsRef.current = new Set();
     setDismissedDuplicateIds(new Set());
-    setVisualHashes({});
+    setVerifiedVisualPairs([]);
+    setExpoGoThumbhashes({});
     setHasCompletedVisualScan(false);
     setUndoCount(0);
     setDownloadStates({});
@@ -808,44 +819,126 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  const cancelVisualDuplicateScan = useCallback(() => {
+    cancelVisualScanRef.current = true;
+  }, []);
+
   const runDeepVisualDuplicateScan = useCallback(async (): Promise<number> => {
-    if (backend !== 'native-ios' || isScanningVisualDuplicates) {
+    if (isScanningVisualDuplicates) {
       return duplicateGroups.length;
     }
 
-    const candidatePhotos = allAssets.filter(
-      (a) => a.mediaType === 'photo' && !a.isInCloud && !visualHashes[a.id]
-    );
-    if (candidatePhotos.length === 0) {
-      setHasCompletedVisualScan(true);
-      return duplicateGroups.length;
-    }
-
+    cancelVisualScanRef.current = false;
     setIsScanningVisualDuplicates(true);
-    setVisualScanProgress({ scanned: 0, total: candidatePhotos.length });
 
     try {
-      const batchSize = 120;
-      const accumulated: Record<string, string> = { ...visualHashes };
-      let scanned = 0;
-
-      for (let i = 0; i < candidatePhotos.length; i += batchSize) {
-        const batchIds = candidatePhotos.slice(i, i + batchSize).map((item) => item.id);
-        const batchHashes = await computeVisualFingerprints(backend, batchIds);
-        Object.assign(accumulated, batchHashes);
-        scanned = Math.min(candidatePhotos.length, i + batchIds.length);
-        setVisualScanProgress({ scanned, total: candidatePhotos.length });
+      // 1. Demo Mode: simulate visual verification of our demo coffee burst shots
+      if (backend === 'demo') {
+        setVisualScanProgress({ scanned: 0, total: 12 });
+        await new Promise((r) => setTimeout(r, 320));
+        setVisualScanProgress({ scanned: 12, total: 12 });
+        const demoPairs: VerifiedVisualPair[] = [
+          {
+            a: 'demo-photo-coffee',
+            b: 'demo-photo-coffee-burst-2',
+            kind: 'visual',
+            distance: 0.05,
+          },
+          {
+            a: 'demo-photo-coffee',
+            b: 'demo-photo-coffee-burst-3',
+            kind: 'visual',
+            distance: 0.06,
+          },
+        ];
+        setVerifiedVisualPairs(demoPairs);
+        setHasCompletedVisualScan(true);
+        return findDuplicatePhotoGroups({
+          allAssets,
+          pendingDeleteIds: new Set(pendingDeleteIdsRef.current),
+          dismissedAssetIds: dismissedDuplicateIds,
+          verifiedVisualPairs: demoPairs,
+        }).length;
       }
 
-      setVisualHashes(accumulated);
-      setHasCompletedVisualScan(true);
-      const updated = findDuplicatePhotoGroups({
+      // 2. Native iOS App Store Build: Apple Vision AI FeaturePrint + 64x64 Color/Luma pre-filter
+      if (backend === 'native-ios') {
+        const localPhotos = allAssets.filter((a) => a.mediaType === 'photo' && !a.isInCloud);
+        if (localPhotos.length < 2) {
+          setHasCompletedVisualScan(true);
+          return duplicateGroups.length;
+        }
+        setVisualScanProgress({ scanned: 0, total: localPhotos.length });
+        const pairs = await findNativeVisualDuplicates(
+          backend,
+          localPhotos.map((item) => item.id)
+        );
+        if (cancelVisualScanRef.current) {
+          return duplicateGroups.length;
+        }
+        setVisualScanProgress({ scanned: localPhotos.length, total: localPhotos.length });
+        setVerifiedVisualPairs(pairs);
+        setHasCompletedVisualScan(true);
+        return findDuplicatePhotoGroups({
+          allAssets,
+          pendingDeleteIds: new Set(pendingDeleteIdsRef.current),
+          dismissedAssetIds: dismissedDuplicateIds,
+          verifiedVisualPairs: pairs,
+        }).length;
+      }
+
+      // 3. Expo Go (`expo-media-library`): Real pixel verification via expo-image ThumbHash
+      //    LPQ-DCT perceptual vectors (processes smart burst/recent candidates 2 at a time
+      //    and immediately releases each native ImageRef).
+      const candidateIds = selectVisualCandidatePhotoIds(allAssets, 120);
+      const assetMap = new Map(allAssets.map((a) => [a.id, a]));
+      const toScan = candidateIds.filter((id) => !expoGoThumbhashes[id]);
+
+      if (toScan.length === 0) {
+        setHasCompletedVisualScan(true);
+        return duplicateGroups.length;
+      }
+
+      const accumulated: Record<string, string> = { ...expoGoThumbhashes };
+      setVisualScanProgress({ scanned: 0, total: toScan.length });
+
+      const concurrency = 2;
+      for (let i = 0; i < toScan.length; i += concurrency) {
+        if (cancelVisualScanRef.current) {
+          break;
+        }
+        const slice = toScan.slice(i, i + concurrency);
+        const results = await Promise.all(
+          slice.map(async (id) => {
+            const asset = assetMap.get(id);
+            if (!asset) return { id, hash: null as string | null };
+            const hash = await computeExpoGoThumbhash(asset);
+            return { id, hash };
+          })
+        );
+        for (const entry of results) {
+          if (entry.hash) {
+            accumulated[entry.id] = entry.hash;
+          }
+        }
+        setVisualScanProgress({
+          scanned: Math.min(toScan.length, i + slice.length),
+          total: toScan.length,
+        });
+      }
+
+      setExpoGoThumbhashes(accumulated);
+      if (!cancelVisualScanRef.current) {
+        setHasCompletedVisualScan(true);
+      }
+
+      return findDuplicatePhotoGroups({
         allAssets,
         pendingDeleteIds: new Set(pendingDeleteIdsRef.current),
         dismissedAssetIds: dismissedDuplicateIds,
-        visualHashes: accumulated,
-      });
-      return updated.length;
+        verifiedVisualPairs,
+        thumbhashes: accumulated,
+      }).length;
     } finally {
       setIsScanningVisualDuplicates(false);
       setVisualScanProgress(null);
@@ -854,7 +947,8 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
     backend,
     isScanningVisualDuplicates,
     allAssets,
-    visualHashes,
+    expoGoThumbhashes,
+    verifiedVisualPairs,
     dismissedDuplicateIds,
     duplicateGroups.length,
   ]);
@@ -1116,6 +1210,7 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       stageMultipleForDelete,
       keepAllInDuplicateGroup,
       runDeepVisualDuplicateScan,
+      cancelVisualDuplicateScan,
       undoLastSwipe,
       restoreFromTrash,
       clearTrashBin,
@@ -1171,6 +1266,7 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       stageMultipleForDelete,
       keepAllInDuplicateGroup,
       runDeepVisualDuplicateScan,
+      cancelVisualDuplicateScan,
       undoLastSwipe,
       restoreFromTrash,
       clearTrashBin,

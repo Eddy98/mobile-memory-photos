@@ -40,6 +40,7 @@ export default function DuplicatesReviewScreen() {
     stageMultipleForDelete,
     keepAllInDuplicateGroup,
     runDeepVisualDuplicateScan,
+    cancelVisualDuplicateScan,
   } = useCleaner();
 
   // Map of groupId -> Set of assetIds the user wants to KEEP (defaults to { group.bestAssetId })
@@ -426,51 +427,58 @@ export default function DuplicatesReviewScreen() {
         </Pressable>
       </View>
 
-      {/* Deep Visual Scan Bar (Native iOS App Store build) */}
-      {backend === 'native-ios' && (
-        <View style={styles.visualScanRow}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.visualScanTitle}>
-              {isScanningVisualDuplicates
-                ? `Visual Scan: ${visualScanProgress?.scanned.toLocaleString() ?? 0} / ${visualScanProgress?.total.toLocaleString() ?? 0}`
-                : hasCompletedVisualScan
-                  ? 'Deep Visual Scan Active'
-                  : 'Find Visually Identical Copies'}
-            </Text>
-            <Text style={styles.visualScanDesc}>
-              {hasCompletedVisualScan
-                ? 'Scanned local photo thumbnails on-device to catch copies saved on different days.'
-                : 'Also scans local thumbnails on-device to find identical photos saved weeks apart.'}
-            </Text>
-          </View>
+      {/* Visual Pixel Duplicate Scan Card — available on ALL backends (Apple Vision AI on
+          App Store build, ThumbHash LPQ-DCT pixel comparison in Expo Go & Demo Mode) */}
+      <View style={styles.visualScanRow}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.visualScanTitle}>
+            {isScanningVisualDuplicates
+              ? `Scanning Pixels: ${visualScanProgress?.scanned.toLocaleString() ?? 0} / ${visualScanProgress?.total.toLocaleString() ?? 0}`
+              : hasCompletedVisualScan
+                ? 'Visual Pixel Scan Complete'
+                : 'Scan Photos Visually'}
+          </Text>
+          <Text style={styles.visualScanDesc}>
+            {backend === 'native-ios'
+              ? hasCompletedVisualScan
+                ? 'Verified with Apple Vision on-device — only real visual duplicates are shown.'
+                : 'Compares actual image pixels with Apple Vision AI to find true duplicates & retakes.'
+              : hasCompletedVisualScan
+                ? 'Pixel comparison complete — only visually verified duplicates are grouped.'
+                : 'Compares actual photo pixels on-device to find real repeated shots without false matches.'}
+          </Text>
+        </View>
+        {isScanningVisualDuplicates ? (
+          <Pressable
+            style={[styles.visualScanBtn, styles.visualScanBtnCancel]}
+            onPress={cancelVisualDuplicateScan}
+            accessibilityRole="button"
+            accessibilityLabel="Stop visual duplicate scan"
+          >
+            <ActivityIndicator size="small" color={COLORS.white} />
+            <Text style={styles.visualScanBtnText}>Stop</Text>
+          </Pressable>
+        ) : (
           <Pressable
             style={[
               styles.visualScanBtn,
-              (isScanningVisualDuplicates || hasCompletedVisualScan) &&
-                styles.visualScanBtnDone,
+              hasCompletedVisualScan && styles.visualScanBtnDone,
             ]}
             onPress={() => void handleDeepVisualScan()}
-            disabled={isScanningVisualDuplicates}
             accessibilityRole="button"
-            accessibilityLabel="Run deep visual duplicate scan"
+            accessibilityLabel="Run visual duplicate scan"
           >
-            {isScanningVisualDuplicates ? (
-              <ActivityIndicator size="small" color={COLORS.white} />
-            ) : (
-              <>
-                <Ionicons
-                  name={hasCompletedVisualScan ? 'checkmark-circle' : 'scan-outline'}
-                  size={15}
-                  color={COLORS.white}
-                />
-                <Text style={styles.visualScanBtnText}>
-                  {hasCompletedVisualScan ? 'Scanned' : 'Deep Scan'}
-                </Text>
-              </>
-            )}
+            <Ionicons
+              name={hasCompletedVisualScan ? 'checkmark-circle' : 'scan-outline'}
+              size={15}
+              color={COLORS.white}
+            />
+            <Text style={styles.visualScanBtnText}>
+              {hasCompletedVisualScan ? 'Rescan' : 'Visual Scan'}
+            </Text>
           </Pressable>
-        </View>
-      )}
+        )}
+      </View>
 
       {/* Bulk Quick-Clean Action Bar */}
       {duplicateGroups.length > 0 && (
@@ -507,7 +515,9 @@ export default function DuplicatesReviewScreen() {
           <Text style={styles.emptyDesc}>
             {pendingDeletes.length > 0
               ? `All duplicate sets have been reviewed. You have ${pendingDeletes.length} items (${formatBytes(pendingFreedBytes)}) staged in your Trash Bin ready to delete.`
-              : 'Your library looks super clean — no exact photo copies or rapid repeated bursts were detected.'}
+              : hasCompletedVisualScan
+                ? 'Your library looks super clean — no visually verified duplicates or exact copies were found.'
+                : 'No exact filename/size duplicates found yet. Tap "Visual Scan" above to compare actual photo pixels and find identical or near-identical shots.'}
           </Text>
 
           {pendingDeletes.length > 0 && (
@@ -750,6 +760,9 @@ const styles = StyleSheet.create({
   },
   visualScanBtnDone: {
     backgroundColor: 'rgba(16, 185, 129, 0.25)',
+  },
+  visualScanBtnCancel: {
+    backgroundColor: 'rgba(239, 68, 68, 0.78)',
   },
   visualScanBtnText: {
     color: COLORS.white,

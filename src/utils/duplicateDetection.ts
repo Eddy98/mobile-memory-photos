@@ -1,33 +1,22 @@
 import { DuplicateGroup, DuplicateGroupKind, MediaAsset } from '../types/media';
+import {
+  compareThumbhashVectors,
+  DecodedThumbhashVector,
+  decodeThumbhashBase64,
+} from './thumbhashCompare';
 
-const BURST_WINDOW_MS = 4_000;
-const EXACT_TIME_WINDOW_MS = 1_500;
 const EXACT_SIZE_TIME_WINDOW_MS = 24 * 60 * 60 * 1000;
-const VISUAL_HAMMING_THRESHOLD = 5;
+const CANDIDATE_BURST_WINDOW_MS = 25_000;
 
-const POPCOUNT_4BIT = [0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4];
-
-/**
- * Computes Hamming distance between two 16-character (64-bit) hex perceptual hashes.
- */
-export function hammingDistanceHex64(hexA: string, hexB: string): number {
-  if (hexA.length !== 16 || hexB.length !== 16) {
-    return 64;
-  }
-  let dist = 0;
-  for (let i = 0; i < 16; i += 1) {
-    const a = parseInt(hexA[i], 16);
-    const b = parseInt(hexB[i], 16);
-    if (Number.isNaN(a) || Number.isNaN(b)) {
-      return 64;
-    }
-    dist += POPCOUNT_4BIT[a ^ b];
-  }
-  return dist;
+export interface VerifiedVisualPair {
+  a: string;
+  b: string;
+  kind: 'exact' | 'visual';
+  distance?: number;
 }
 
 /**
- * Strips copy suffixes like " (1)", " copy", "_copy", "-1" and extensions from a filename
+ * Strips copy suffixes like " (1)", " copy", "_copy" and extensions from a filename
  * so `IMG_8819.HEIC` and `IMG_8819 (1).HEIC` normalize to the same base key (`img_8819`).
  */
 export function normalizeDuplicateBaseName(filename: string): string {
@@ -39,22 +28,11 @@ export function normalizeDuplicateBaseName(filename: string): string {
   return stripped;
 }
 
-function dimensionsMatchNearly(a: MediaAsset, b: MediaAsset, toleranceRatio = 0.04): boolean {
-  if (a.width <= 0 || a.height <= 0 || b.width <= 0 || b.height <= 0) {
-    return false;
-  }
-  const wDiff = Math.abs(a.width - b.width) / Math.max(a.width, b.width);
-  const hDiff = Math.abs(a.height - b.height) / Math.max(a.height, b.height);
-  return wDiff <= toleranceRatio && hDiff <= toleranceRatio;
-}
-
 function sameOrientation(a: MediaAsset, b: MediaAsset): boolean {
   if (a.width <= 0 || a.height <= 0 || b.width <= 0 || b.height <= 0) {
     return true;
   }
-  const aLandscape = a.width >= a.height;
-  const bLandscape = b.width >= b.height;
-  return aLandscape === bLandscape;
+  return a.width >= a.height === b.width >= b.height;
 }
 
 /**
@@ -126,24 +104,114 @@ class UnionFind {
   }
 }
 
+/**
+ * Selects high-probability candidate photo IDs for pixel-level visual verification
+ * in Expo Go (avoids decoding 10,000 unrelated photos while prioritizing bursts,
+ * rapid retakes, and recent photos).
+ */
+export function selectVisualCandidatePhotoIds(
+  allAssets: MediaAsset[],
+  maxCandidates = 160
+): string[] {
+  const photos = allAssets.filter((a) => a.mediaType === 'photo' && !a.isInCloud);
+  if (photos.length < 2) {
+    return [];
+  }
+
+  const ordered = [...photos].sort((a, b) => b.creationTime - a.creationTime);
+  const selected = new Set<string>();
+
+  // 1. Prioritize photos taken within 25s of another same-orientation photo (retakes & double saves)
+  for (let i = 1; i < ordered.length && selected.size < maxCandidates; i += 1) {
+    const newer = ordered[i - 1];
+    const older = ordered[i];
+    const delta = newer.creationTime - older.creationTime;
+    if (delta <= CANDIDATE_BURST_WINDOW_MS && sameOrientation(newer, older)) {
+      selected.add(newer.id);
+      if (selected.size < maxCandidates) {
+        selected.add(older.id);
+      }
+    }
+  }
+
+  // 2. Fill remaining budget with most recent photos (catches re-saves from different days!)
+  for (let i = 0; i < ordered.length && selected.size < maxCandidates; i += 1) {
+    selected.add(ordered[i].id);
+  }
+
+  return Array.from(selected);
+}
+
+/**
+ * Matches photos visually using decoded expo-image ThumbHash vectors (real pixel LPQ DCT data).
+ * Uses coarse brightness+color bucketing for fast comparison without false positives.
+ */
+export function matchPhotosByThumbhashes(
+  photos: MediaAsset[],
+  thumbhashes: Record<string, string>
+): VerifiedVisualPair[] {
+  const decoded: { asset: MediaAsset; vec: DecodedThumbhashVector }[] = [];
+  for (const photo of photos) {
+    const raw = thumbhashes[photo.id];
+    if (!raw) continue;
+    const vec = decodeThumbhashBase64(raw);
+    if (vec) {
+      decoded.push({ asset: photo, vec });
+    }
+  }
+
+  const pairs: VerifiedVisualPair[] = [];
+  for (let i = 0; i < decoded.length; i += 1) {
+    const itemA = decoded[i];
+    for (let j = i + 1; j < decoded.length; j += 1) {
+      const itemB = decoded[j];
+      // Ultra-fast DC pre-reject before full AC correlation check
+      if (
+        itemA.vec.isLandscape !== itemB.vec.isLandscape ||
+        Math.abs(itemA.vec.lDc - itemB.vec.lDc) > 0.08 ||
+        Math.abs(itemA.vec.pDc - itemB.vec.pDc) > 0.08 ||
+        Math.abs(itemA.vec.qDc - itemB.vec.qDc) > 0.08
+      ) {
+        continue;
+      }
+
+      const sim = compareThumbhashVectors(itemA.vec, itemB.vec);
+      if (sim.verdict === 'exact' || sim.verdict === 'visual') {
+        pairs.push({
+          a: itemA.asset.id,
+          b: itemB.asset.id,
+          kind: sim.verdict,
+          distance: sim.distance,
+        });
+      }
+    }
+  }
+
+  return pairs;
+}
+
 export interface FindDuplicatesOptions {
   allAssets: MediaAsset[];
   pendingDeleteIds?: ReadonlySet<string>;
   dismissedAssetIds?: ReadonlySet<string>;
-  /** Optional map of assetId -> 16-char 64-bit dHash hex computed natively on iOS */
-  visualHashes?: Record<string, string>;
+  /** Visually verified duplicate pairs from Apple Vision AI (native-ios) or ThumbHash pixel scan */
+  verifiedVisualPairs?: VerifiedVisualPair[];
+  /** Optional map of assetId -> base64 ThumbHash from expo-image pixel scan */
+  thumbhashes?: Record<string, string>;
 }
 
 /**
- * Fast, 100% on-device duplicate & repeated-shot clustering:
- * - Exact copies (copied filename / exact size+dimensions / identical capture second)
- * - Rapid repeated shots / bursts (same dimensions captured <= 4s apart)
- * - Visual matches (optional 64-bit perceptual dHash Hamming distance <= 5 via 4-band LSH)
- *
- * Returns non-overlapping DuplicateGroups sorted by highest reclaimable storage first.
+ * Zero-false-positive on-device duplicate photo clustering:
+ * - NEVER guesses duplicates from timestamps alone!
+ * - Instant pass ONLY flags high-confidence exact copies:
+ *   1. Copied filenames (`IMG_8819.HEIC` + `IMG_8819 (1).HEIC`) with identical dimensions
+ *   2. Exact identical byte size (`fileSizeKnown === true` ONLY) + identical dimensions within 24h
+ * - Visual pass merges pixel-verified matches from Apple Vision AI (`native-ios`) or
+ *   `expo-image` ThumbHash LPQ-DCT comparison (`expo-media-library`).
  */
 export function findDuplicatePhotoGroups(options: FindDuplicatesOptions): DuplicateGroup[] {
-  const { allAssets, pendingDeleteIds, dismissedAssetIds, visualHashes } = options;
+  const { allAssets, pendingDeleteIds, dismissedAssetIds, verifiedVisualPairs, thumbhashes } =
+    options;
 
   const photos = allAssets.filter((asset) => {
     if (asset.mediaType !== 'photo') return false;
@@ -154,6 +222,11 @@ export function findDuplicatePhotoGroups(options: FindDuplicatesOptions): Duplic
 
   if (photos.length < 2) {
     return [];
+  }
+
+  const indexById = new Map<string, number>();
+  for (let i = 0; i < photos.length; i += 1) {
+    indexById.set(photos[i].id, i);
   }
 
   const uf = new UnionFind(photos.length);
@@ -175,33 +248,33 @@ export function findDuplicatePhotoGroups(options: FindDuplicatesOptions): Duplic
     edgeKind.set(j, best);
   };
 
-  // Pass 1A: Exact filename-base + exact dimensions (e.g., IMG_8819.HEIC & IMG_8819 (1).HEIC)
+  // Pass 1A: Exact copied filename + identical dimensions (e.g., IMG_8819.HEIC & IMG_8819 (1).HEIC)
   const byBaseNameDims = new Map<string, number[]>();
-  // Pass 1B: Exact fileSize + exact dimensions (when fileSizeKnown === true)
-  const bySizeDims = new Map<string, number[]>();
+  // Pass 1B: Exact known byte size + identical dimensions (ONLY when fileSizeKnown === true!)
+  const byKnownSizeDims = new Map<string, number[]>();
 
   for (let i = 0; i < photos.length; i += 1) {
     const p = photos[i];
-    if (p.width > 0 && p.height > 0) {
-      const base = normalizeDuplicateBaseName(p.filename);
-      if (base.length >= 4 && !base.startsWith('media_')) {
-        const key = `${base}|${p.width}x${p.height}`;
-        const list = byBaseNameDims.get(key);
-        if (list) {
-          list.push(i);
-        } else {
-          byBaseNameDims.set(key, [i]);
-        }
-      }
+    if (p.width <= 0 || p.height <= 0) continue;
 
-      if (p.fileSizeKnown && p.fileSize > 0) {
-        const sizeKey = `${p.fileSize}|${p.width}x${p.height}`;
-        const list = bySizeDims.get(sizeKey);
-        if (list) {
-          list.push(i);
-        } else {
-          bySizeDims.set(sizeKey, [i]);
-        }
+    const base = normalizeDuplicateBaseName(p.filename);
+    if (base.length >= 4 && !base.startsWith('media_')) {
+      const key = `${base}|${p.width}x${p.height}`;
+      const list = byBaseNameDims.get(key);
+      if (list) {
+        list.push(i);
+      } else {
+        byBaseNameDims.set(key, [i]);
+      }
+    }
+
+    if (p.fileSizeKnown && p.fileSize > 0) {
+      const sizeKey = `${p.fileSize}|${p.width}x${p.height}`;
+      const list = byKnownSizeDims.get(sizeKey);
+      if (list) {
+        list.push(i);
+      } else {
+        byKnownSizeDims.set(sizeKey, [i]);
       }
     }
   }
@@ -213,9 +286,8 @@ export function findDuplicatePhotoGroups(options: FindDuplicatesOptions): Duplic
     }
   }
 
-  for (const indices of bySizeDims.values()) {
+  for (const indices of byKnownSizeDims.values()) {
     if (indices.length < 2) continue;
-    // Sort by creationTime so identical-size copies within 24h cluster cleanly
     indices.sort((a, b) => photos[a].creationTime - photos[b].creationTime);
     for (let k = 1; k < indices.length; k += 1) {
       const prev = photos[indices[k - 1]];
@@ -226,89 +298,22 @@ export function findDuplicatePhotoGroups(options: FindDuplicatesOptions): Duplic
     }
   }
 
-  // Pass 2: Chronological exact-timestamp duplicates & rapid repeated burst retakes
-  const timeOrder = photos.map((_, idx) => idx);
-  timeOrder.sort(
-    (a, b) =>
-      photos[a].creationTime - photos[b].creationTime ||
-      photos[a].id.localeCompare(photos[b].id)
-  );
+  // Pass 2: Visually verified pairs (Apple Vision AI on native iOS or ThumbHash pixel scan)
+  const allVisualPairs: VerifiedVisualPair[] = [...(verifiedVisualPairs ?? [])];
+  if (thumbhashes && Object.keys(thumbhashes).length >= 2) {
+    allVisualPairs.push(...matchPhotosByThumbhashes(photos, thumbhashes));
+  }
 
-  for (let pos = 1; pos < timeOrder.length; pos += 1) {
-    const idxPrev = timeOrder[pos - 1];
-    const idxCurr = timeOrder[pos];
-    const prev = photos[idxPrev];
-    const curr = photos[idxCurr];
-    const deltaMs = curr.creationTime - prev.creationTime;
-
-    if (deltaMs > BURST_WINDOW_MS) {
+  for (const pair of allVisualPairs) {
+    const idxA = indexById.get(pair.a);
+    const idxB = indexById.get(pair.b);
+    if (idxA === undefined || idxB === undefined || idxA === idxB) {
       continue;
     }
-
-    const bothScreenshots =
-      prev.subtypes.includes('screenshot') && curr.subtypes.includes('screenshot');
-    const exactDims = prev.width > 0 && prev.width === curr.width && prev.height === curr.height;
-    const sameKnownSize =
-      prev.fileSizeKnown && curr.fileSizeKnown && prev.fileSize === curr.fileSize;
-    const isExactTimestampCopy =
-      exactDims &&
-      !bothScreenshots &&
-      (sameKnownSize
-        ? deltaMs <= EXACT_TIME_WINDOW_MS
-        : !prev.fileSizeKnown && !curr.fileSizeKnown && deltaMs <= 250);
-
-    if (isExactTimestampCopy) {
-      markEdge(idxPrev, idxCurr, 'exact');
-    } else if (!bothScreenshots && dimensionsMatchNearly(prev, curr)) {
-      markEdge(idxPrev, idxCurr, 'similar');
-    }
+    markEdge(idxA, idxB, pair.kind === 'exact' ? 'exact' : 'visual');
   }
 
-  // Pass 3: Optional visual perceptual dHash clustering (4-band 16-bit LSH -> O(N) fast lookup!)
-  if (visualHashes) {
-    const bands: Map<string, number[]>[] = [new Map(), new Map(), new Map(), new Map()];
-    const validHashIndices: number[] = [];
-
-    for (let i = 0; i < photos.length; i += 1) {
-      const h = visualHashes[photos[i].id];
-      if (!h || h.length !== 16) continue;
-      validHashIndices.push(i);
-      for (let b = 0; b < 4; b += 1) {
-        const slice = h.slice(b * 4, b * 4 + 4);
-        const bucket = bands[b].get(slice);
-        if (bucket) {
-          bucket.push(i);
-        } else {
-          bands[b].set(slice, [i]);
-        }
-      }
-    }
-
-    for (const i of validHashIndices) {
-      const hashI = visualHashes[photos[i].id];
-      const candidates = new Set<number>();
-      for (let b = 0; b < 4; b += 1) {
-        const slice = hashI.slice(b * 4, b * 4 + 4);
-        const bucket = bands[b].get(slice);
-        if (!bucket || bucket.length > 64) continue;
-        for (const j of bucket) {
-          if (j > i) {
-            candidates.add(j);
-          }
-        }
-      }
-
-      for (const j of candidates) {
-        if (!sameOrientation(photos[i], photos[j])) continue;
-        const dist = hammingDistanceHex64(hashI, visualHashes[photos[j].id]);
-        if (dist <= VISUAL_HAMMING_THRESHOLD) {
-          markEdge(i, j, dist === 0 ? 'exact' : 'visual');
-        }
-      }
-    }
-  }
-
-  // Collect connected components with >= 2 assets
+  // Collect connected components with >= 2 photos
   const clusters = new Map<number, number[]>();
   for (let i = 0; i < photos.length; i += 1) {
     const root = uf.find(i);
@@ -325,22 +330,21 @@ export function findDuplicatePhotoGroups(options: FindDuplicatesOptions): Duplic
   for (const memberIndices of clusters.values()) {
     if (memberIndices.length < 2) continue;
 
-    let groupKind: DuplicateGroupKind = 'similar';
+    let groupKind: DuplicateGroupKind = 'visual';
     for (const idx of memberIndices) {
       const k = edgeKind.get(idx);
       if (k === 'exact') {
         groupKind = 'exact';
         break;
       }
-      if (k === 'visual') {
-        groupKind = 'visual';
+      if (k === 'similar') {
+        groupKind = 'similar';
       }
     }
 
     const memberAssets = memberIndices.map((idx) => photos[idx]);
     const best = pickBestDuplicateAsset(memberAssets);
 
-    // Order assets with Best first, then chronological
     memberAssets.sort((a, b) => {
       if (a.id === best.id) return -1;
       if (b.id === best.id) return 1;
@@ -352,10 +356,8 @@ export function findDuplicatePhotoGroups(options: FindDuplicatesOptions): Duplic
 
     const reason =
       groupKind === 'exact'
-        ? `${memberAssets.length} exact copies`
-        : groupKind === 'visual'
-          ? `${memberAssets.length} visually identical photos`
-          : `${memberAssets.length} rapid repeated shots`;
+        ? `${memberAssets.length} verified exact duplicates`
+        : `${memberAssets.length} visually identical / near-identical shots`;
 
     groups.push({
       id: `dup_${best.id}`,
@@ -368,7 +370,6 @@ export function findDuplicatePhotoGroups(options: FindDuplicatesOptions): Duplic
     });
   }
 
-  // Largest reclaimable space first
   groups.sort(
     (a, b) => b.reclaimableBytes - a.reclaimableBytes || b.assets.length - a.assets.length
   );

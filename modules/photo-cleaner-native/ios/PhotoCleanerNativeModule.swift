@@ -5,6 +5,7 @@ import Foundation
 import Photos
 import PhotosUI
 import UIKit
+import Vision
 
 /// Thread-safe one-shot settlement wrapper so PhotoKit callbacks can never settle an Expo Promise twice.
 private final class SafePromiseGuard {
@@ -353,45 +354,168 @@ public final class PhotoCleanerNativeModule: Module {
       }
     }
 
-    /// Computes 64-bit perceptual difference hashes (dHash, 16-char hex) for a batch of local
-    /// photos using fast 64x64 PhotoKit thumbnails (never triggers iCloud network downloads).
-    AsyncFunction("computeVisualFingerprintsAsync") { (assetIds: [String], promise: Promise) in
+    /// Two-stage on-device visual duplicate detector (zero iCloud downloads):
+    /// Stage 1: Ultra-fast 64x64 local thumbnail 64-bit dHash + 4-quadrant RGB color filter.
+    /// Stage 2: Apple Vision `VNGenerateImageFeaturePrintRequest` (Revision 1) Neural Engine
+    ///          verification so ONLY genuinely identical / near-identical photos match.
+    AsyncFunction("findVisualDuplicatesAsync") { (assetIds: [String], promise: Promise) in
       self.workQueue.async {
-        guard !assetIds.isEmpty else {
-          promise.resolve([:] as [String: String])
+        guard assetIds.count >= 2 else {
+          promise.resolve([] as [[String: Any]])
           return
         }
 
         let fetchResult = PHAsset.fetchAssets(withLocalIdentifiers: assetIds, options: nil)
-        var hashes: [String: String] = [:]
-        hashes.reserveCapacity(fetchResult.count)
+        guard fetchResult.count >= 2 else {
+          promise.resolve([] as [[String: Any]])
+          return
+        }
 
-        let options = PHImageRequestOptions()
-        options.isSynchronous = true
-        options.deliveryMode = .fastFormat
-        options.resizeMode = .fast
-        options.isNetworkAccessAllowed = false
+        struct FastSig {
+          let id: String
+          let asset: PHAsset
+          let isLandscape: Bool
+          let dHash: UInt64
+          let quadRGB: [Int]
+        }
 
-        let targetSize = CGSize(width: 64, height: 64)
+        let fastOptions = PHImageRequestOptions()
+        fastOptions.isSynchronous = true
+        fastOptions.deliveryMode = .fastFormat
+        fastOptions.resizeMode = .fast
+        fastOptions.isNetworkAccessAllowed = false
+
+        let fastTargetSize = CGSize(width: 64, height: 64)
         let manager = PHImageManager.default()
+        var signatures: [FastSig] = []
+        signatures.reserveCapacity(fetchResult.count)
 
         fetchResult.enumerateObjects { asset, _, _ in
           guard asset.mediaType == .image else { return }
           autoreleasepool {
             manager.requestImage(
               for: asset,
-              targetSize: targetSize,
+              targetSize: fastTargetSize,
               contentMode: .aspectFill,
-              options: options
+              options: fastOptions
             ) { image, _ in
-              if let cgImage = image?.cgImage, let hex = Self.computeDHash64(cgImage: cgImage) {
-                hashes[asset.localIdentifier] = hex
+              if let cgImage = image?.cgImage,
+                 let sig = Self.computeColorAndLumaSignature(cgImage: cgImage) {
+                signatures.append(
+                  FastSig(
+                    id: asset.localIdentifier,
+                    asset: asset,
+                    isLandscape: asset.pixelWidth >= asset.pixelHeight,
+                    dHash: sig.dHash,
+                    quadRGB: sig.quadRGB
+                  )
+                )
               }
             }
           }
         }
 
-        promise.resolve(hashes)
+        guard signatures.count >= 2 else {
+          promise.resolve([] as [[String: Any]])
+          return
+        }
+
+        // 4-band 16-bit LSH index on dHash for fast O(N) candidate lookup
+        var bands: [[UInt16: [Int]]] = [[:], [:], [:], [:]]
+        for idx in 0..<signatures.count {
+          let h = signatures[idx].dHash
+          for b in 0..<4 {
+            let key = UInt16((h >> (b * 16)) & 0xFFFF)
+            bands[b][key, default: []].append(idx)
+          }
+        }
+
+        var candidatePairs: [(Int, Int)] = []
+        var seenPairKeys = Set<UInt64>()
+
+        for i in 0..<signatures.count {
+          let sigA = signatures[i]
+          var nearby = Set<Int>()
+          for b in 0..<4 {
+            let key = UInt16((sigA.dHash >> (b * 16)) & 0xFFFF)
+            guard let bucket = bands[b][key], bucket.count <= 96 else { continue }
+            for j in bucket where j > i {
+              nearby.insert(j)
+            }
+          }
+
+          for j in nearby {
+            let sigB = signatures[j]
+            if sigA.isLandscape != sigB.isLandscape { continue }
+            if (sigA.dHash ^ sigB.dHash).nonzeroBitCount > 12 { continue }
+            if Self.meanColorQuadDiff(sigA.quadRGB, sigB.quadRGB) > 28 { continue }
+
+            let pairKey = (UInt64(i) << 32) | UInt64(j)
+            if seenPairKeys.insert(pairKey).inserted {
+              candidatePairs.append((i, j))
+            }
+          }
+        }
+
+        guard !candidatePairs.isEmpty else {
+          promise.resolve([] as [[String: Any]])
+          return
+        }
+
+        // Stage 2: Verify every Stage 1 candidate pair with Apple Vision AI FeaturePrint
+        var featureCache: [Int: VNFeaturePrintObservation?] = [:]
+        let visionOptions = PHImageRequestOptions()
+        visionOptions.isSynchronous = true
+        visionOptions.deliveryMode = .highQualityFormat
+        visionOptions.resizeMode = .fast
+        visionOptions.isNetworkAccessAllowed = false
+        let visionTargetSize = CGSize(width: 256, height: 256)
+
+        func getFeaturePrint(for index: Int) -> VNFeaturePrintObservation? {
+          if let cached = featureCache[index] {
+            return cached
+          }
+          var resultObs: VNFeaturePrintObservation?
+          autoreleasepool {
+            manager.requestImage(
+              for: signatures[index].asset,
+              targetSize: visionTargetSize,
+              contentMode: .aspectFit,
+              options: visionOptions
+            ) { image, _ in
+              guard let cgImage = image?.cgImage else { return }
+              let request = VNGenerateImageFeaturePrintRequest()
+              request.revision = VNGenerateImageFeaturePrintRequestRevision1
+              let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+              if (try? handler.perform([request])) != nil {
+                resultObs = request.results?.first as? VNFeaturePrintObservation
+              }
+            }
+          }
+          featureCache[index] = resultObs
+          return resultObs
+        }
+
+        var verified: [[String: Any]] = []
+        for (i, j) in candidatePairs {
+          guard let obsA = getFeaturePrint(for: i),
+                let obsB = getFeaturePrint(for: j) else {
+            continue
+          }
+          var distance: Float = 999
+          if (try? obsA.computeDistance(&distance, to: obsB)) != nil {
+            if distance <= 8.5 {
+              verified.append([
+                "a": signatures[i].id,
+                "b": signatures[j].id,
+                "kind": distance <= 4.5 ? "exact" : "visual",
+                "distance": Double(distance)
+              ])
+            }
+          }
+        }
+
+        promise.resolve(verified)
       }
     }
 
@@ -408,21 +532,22 @@ public final class PhotoCleanerNativeModule: Module {
 
   // MARK: - Private Helpers
 
-  /// Computes a standard 64-bit perceptual difference hash (9x8 grayscale luminance comparison).
-  private static func computeDHash64(cgImage: CGImage) -> String? {
+  /// Computes BOTH a 64-bit luminance dHash AND a 4-quadrant RGB color signature (12 bytes)
+  /// from a single tiny 9x8 RGBA draw so different-colored photos are rejected immediately.
+  private static func computeColorAndLumaSignature(cgImage: CGImage) -> (dHash: UInt64, quadRGB: [Int])? {
     let width = 9
     let height = 8
-    var pixels = [UInt8](repeating: 0, count: width * height)
-    let colorSpace = CGColorSpaceCreateDeviceGray()
+    var rgba = [UInt8](repeating: 0, count: width * height * 4)
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
 
     guard let ctx = CGContext(
-      data: &pixels,
+      data: &rgba,
       width: width,
       height: height,
       bitsPerComponent: 8,
-      bytesPerRow: width,
+      bytesPerRow: width * 4,
       space: colorSpace,
-      bitmapInfo: CGImageAlphaInfo.none.rawValue
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
     ) else {
       return nil
     }
@@ -430,18 +555,57 @@ public final class PhotoCleanerNativeModule: Module {
     ctx.interpolationQuality = .low
     ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
 
+    var luma = [Int](repeating: 0, count: width * height)
+    var quadSums = [Int](repeating: 0, count: 12)
+    var quadCounts = [Int](repeating: 0, count: 4)
+
+    for y in 0..<height {
+      for x in 0..<width {
+        let idx = (y * width + x) * 4
+        let r = Int(rgba[idx])
+        let g = Int(rgba[idx + 1])
+        let b = Int(rgba[idx + 2])
+        luma[y * width + x] = (r * 299 + g * 587 + b * 114) / 1000
+
+        if x < 8 {
+          let q = (y < 4 ? 0 : 2) + (x < 4 ? 0 : 1)
+          quadSums[q * 3] += r
+          quadSums[q * 3 + 1] += g
+          quadSums[q * 3 + 2] += b
+          quadCounts[q] += 1
+        }
+      }
+    }
+
     var hash: UInt64 = 0
     for y in 0..<height {
       let rowOffset = y * width
       for x in 0..<(width - 1) {
         hash <<= 1
-        if pixels[rowOffset + x] > pixels[rowOffset + x + 1] {
+        if luma[rowOffset + x] > luma[rowOffset + x + 1] {
           hash |= 1
         }
       }
     }
 
-    return String(format: "%016llx", hash)
+    var quadRGB = [Int](repeating: 0, count: 12)
+    for q in 0..<4 {
+      let c = max(1, quadCounts[q])
+      quadRGB[q * 3] = quadSums[q * 3] / c
+      quadRGB[q * 3 + 1] = quadSums[q * 3 + 1] / c
+      quadRGB[q * 3 + 2] = quadSums[q * 3 + 2] / c
+    }
+
+    return (hash, quadRGB)
+  }
+
+  private static func meanColorQuadDiff(_ a: [Int], _ b: [Int]) -> Int {
+    guard a.count == 12 && b.count == 12 else { return 255 }
+    var sum = 0
+    for i in 0..<12 {
+      sum += abs(a[i] - b[i])
+    }
+    return sum / 12
   }
 
   private func mapAuthorizationStatus(_ status: PHAuthorizationStatus) -> String {
