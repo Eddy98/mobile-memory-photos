@@ -12,8 +12,19 @@ export interface PoolPreloadRequest {
 
 export interface AcquiredVideoSession {
   player: VideoPlayer;
-  /** True when the pool has already started or completed loading this exact URI */
-  alreadyLoadingOrReady: boolean;
+  /**
+   * True when `replaceAsync({ uri })` ALREADY finished on this player for this exact URI.
+   * Note: In `expo-video` on iOS, a paused preloaded `AVPlayer` keeps `player.status === 'loading'`
+   * until `player.play()` is called (VideoPlayerObserver only emits `.readyToPlay` on
+   * `timeControlStatus` transitions). Callers MUST call `player.play()` directly instead of
+   * waiting for `status === 'readyToPlay'`.
+   */
+  isPreloadedReady: boolean;
+  /**
+   * Non-null when `replaceAsync({ uri })` is currently in-flight for this exact URI.
+   * Resolves to `true` when the item is loaded into AVPlayer and ready to `play()`, or `false` on error.
+   */
+  inFlightPromise: Promise<boolean> | null;
   /** Current URI already loaded (or loading) inside this player */
   loadedUri: string;
   /** Current player status snapshot at acquisition time */
@@ -26,11 +37,16 @@ interface PoolEntry {
   isLocal: boolean;
   player: VideoPlayer;
   loadState: 'idle' | 'loading' | 'ready' | 'error';
+  /** True once `replaceAsync` has resolved and AVPlayerItem has been queued on main thread */
+  replaceCompleted: boolean;
+  /** Active promise while `replaceAsync` is running in background */
+  inFlightPromise: Promise<boolean> | null;
   claimed: boolean;
   pendingEviction: boolean;
   released: boolean;
   triedBackgroundFallback: boolean;
   statusSub?: { remove: () => void };
+  sourceLoadSub?: { remove: () => void };
 }
 
 /**
@@ -144,19 +160,22 @@ class VideoPreloadPool {
 
       if (currentStatus === 'readyToPlay') {
         existing.loadState = 'ready';
+        existing.replaceCompleted = true;
       }
 
       const uriMatches = Boolean(existing.uri) && existing.uri === uri;
-      const alreadyLoadingOrReady =
+      const isPreloadedReady =
         uriMatches &&
-        (existing.loadState === 'ready' ||
-          existing.loadState === 'loading' ||
-          currentStatus === 'readyToPlay' ||
-          currentStatus === 'loading');
+        (existing.replaceCompleted ||
+          existing.loadState === 'ready' ||
+          currentStatus === 'readyToPlay');
+      const inFlightPromise =
+        uriMatches && !isPreloadedReady ? existing.inFlightPromise : null;
 
       return {
         player: existing.player,
-        alreadyLoadingOrReady,
+        isPreloadedReady,
+        inFlightPromise,
         loadedUri: existing.uri,
         initialStatus: currentStatus,
       };
@@ -166,7 +185,8 @@ class VideoPreloadPool {
     const entry = this.createEntry(assetId, '', isLocal);
     return {
       player: entry.player,
-      alreadyLoadingOrReady: false,
+      isPreloadedReady: false,
+      inFlightPromise: null,
       loadedUri: '',
       initialStatus: 'idle',
     };
@@ -192,6 +212,11 @@ class VideoPreloadPool {
     if (entry && !entry.released && entry.player === player) {
       entry.uri = uri;
       entry.loadState = loadState;
+      if (loadState === 'ready') {
+        entry.replaceCompleted = true;
+      } else {
+        entry.replaceCompleted = false;
+      }
     }
   }
 
@@ -250,7 +275,6 @@ class VideoPreloadPool {
     this.desiredIds = new Set(desiredIdList);
     this.desiredQueue = targets;
 
-    // Clear stale busy marker if active card already advanced
     if (this.activeBusyAssetId && !this.desiredIds.has(this.activeBusyAssetId)) {
       this.activeBusyAssetId = null;
     }
@@ -355,7 +379,6 @@ class VideoPreloadPool {
       inFlight.add(target.assetId);
       void this.preloadSingleTarget(target, isLocalLane).finally(() => {
         inFlight.delete(target.assetId);
-        // Continue pumping the same lane if more targets are waiting
         this.pumpLane(isLocalLane);
       });
     }
@@ -385,27 +408,56 @@ class VideoPreloadPool {
     entry.uri = target.uri;
     entry.isLocal = target.isLocal;
     entry.loadState = 'loading';
+    entry.replaceCompleted = false;
     configurePlayerForPool(entry.player, target.isLocal);
 
-    try {
-      await entry.player.replaceAsync({ uri: target.uri });
-      if (entry.released) {
-        return;
-      }
-      if (!entry.claimed) {
-        safePauseAndSilence(entry.player);
-      }
-      if (entry.player.status === 'readyToPlay') {
-        entry.loadState = 'ready';
-      }
-    } catch {
-      if (!entry.released) {
-        entry.loadState = 'error';
-        if (!entry.claimed && !entry.triedBackgroundFallback && this.resolveFallbackHandler) {
-          await this.tryBackgroundFallback(entry);
+    const activeEntry = entry;
+    let loadPromise: Promise<boolean> | null = null;
+    loadPromise = (async (): Promise<boolean> => {
+      try {
+        await activeEntry.player.replaceAsync({ uri: target.uri });
+        if (activeEntry.released) {
+          return false;
+        }
+        // In expo-video iOS, `replaceAsync` dispatches `AVPlayer.replaceCurrentItem(with:)` on
+        // the main queue right before returning — wait 1 tiny tick so the item is attached before
+        // signaling `replaceCompleted = true`.
+        await new Promise((resolve) => setTimeout(resolve, 16));
+        if (activeEntry.released) {
+          return false;
+        }
+        if (activeEntry.player.status === 'error') {
+          activeEntry.loadState = 'error';
+          activeEntry.replaceCompleted = false;
+          if (!activeEntry.claimed && !activeEntry.triedBackgroundFallback && this.resolveFallbackHandler) {
+            return await this.tryBackgroundFallback(activeEntry);
+          }
+          return false;
+        }
+        activeEntry.replaceCompleted = true;
+        activeEntry.loadState = 'ready';
+        if (!activeEntry.claimed) {
+          safePauseAndSilence(activeEntry.player);
+        }
+        return true;
+      } catch {
+        if (!activeEntry.released) {
+          activeEntry.loadState = 'error';
+          activeEntry.replaceCompleted = false;
+          if (!activeEntry.claimed && !activeEntry.triedBackgroundFallback && this.resolveFallbackHandler) {
+            return await this.tryBackgroundFallback(activeEntry);
+          }
+        }
+        return false;
+      } finally {
+        if (activeEntry.inFlightPromise === loadPromise) {
+          activeEntry.inFlightPromise = null;
         }
       }
-    }
+    })();
+
+    activeEntry.inFlightPromise = loadPromise;
+    await loadPromise;
   }
 
   private findNextUnpreloadedTarget(
@@ -449,6 +501,8 @@ class VideoPreloadPool {
       isLocal,
       player,
       loadState: 'idle',
+      replaceCompleted: false,
+      inFlightPromise: null,
       claimed: false,
       pendingEviction: false,
       released: false,
@@ -460,13 +514,28 @@ class VideoPreloadPool {
         if (entry.released) return;
         if (payload.status === 'readyToPlay') {
           entry.loadState = 'ready';
+          entry.replaceCompleted = true;
           if (!entry.claimed) {
             safePauseAndSilence(entry.player);
           }
         } else if (payload.status === 'error') {
           entry.loadState = 'error';
+          entry.replaceCompleted = false;
           if (!entry.claimed && !entry.triedBackgroundFallback && this.resolveFallbackHandler) {
             void this.tryBackgroundFallback(entry);
+          }
+        }
+      });
+
+      // `sourceLoad` fires on iOS as soon as AVPlayerItem transitions to `.readyToPlay`,
+      // even when the player is paused and `statusChange` has not emitted `.readyToPlay` yet!
+      entry.sourceLoadSub = player.addListener('sourceLoad', () => {
+        if (entry.released) return;
+        if (entry.player.status !== 'error') {
+          entry.loadState = 'ready';
+          entry.replaceCompleted = true;
+          if (!entry.claimed) {
+            safePauseAndSilence(entry.player);
           }
         }
       });
@@ -478,7 +547,7 @@ class VideoPreloadPool {
     return entry;
   }
 
-  private async tryBackgroundFallback(entry: PoolEntry): Promise<void> {
+  private async tryBackgroundFallback(entry: PoolEntry): Promise<boolean> {
     if (
       entry.released ||
       entry.claimed ||
@@ -486,7 +555,7 @@ class VideoPreloadPool {
       !this.desiredIds.has(entry.assetId) ||
       !this.resolveFallbackHandler
     ) {
-      return;
+      return false;
     }
 
     entry.triedBackgroundFallback = true;
@@ -499,21 +568,28 @@ class VideoPreloadPool {
         entry.claimed ||
         !this.desiredIds.has(entry.assetId)
       ) {
-        return;
+        return false;
       }
       entry.uri = fallbackUri;
       entry.loadState = 'loading';
+      entry.replaceCompleted = false;
       await entry.player.replaceAsync({ uri: fallbackUri });
-      if (!entry.released && !entry.claimed) {
-        safePauseAndSilence(entry.player);
-        if (entry.player.status === 'readyToPlay') {
-          entry.loadState = 'ready';
+      await new Promise((resolve) => setTimeout(resolve, 16));
+      if (!entry.released && entry.player.status !== 'error') {
+        entry.replaceCompleted = true;
+        entry.loadState = 'ready';
+        if (!entry.claimed) {
+          safePauseAndSilence(entry.player);
         }
+        return true;
       }
+      return false;
     } catch {
       if (!entry.released) {
         entry.loadState = 'error';
+        entry.replaceCompleted = false;
       }
+      return false;
     }
   }
 
@@ -551,6 +627,7 @@ class VideoPreloadPool {
     entry.released = true;
     entry.claimed = false;
     entry.pendingEviction = false;
+    entry.inFlightPromise = null;
     this.entries.delete(entry.assetId);
 
     try {
@@ -558,7 +635,13 @@ class VideoPreloadPool {
     } catch {
       // Non-fatal
     }
+    try {
+      entry.sourceLoadSub?.remove();
+    } catch {
+      // Non-fatal
+    }
     entry.statusSub = undefined;
+    entry.sourceLoadSub = undefined;
 
     safePauseAndSilence(entry.player);
 

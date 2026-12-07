@@ -690,7 +690,7 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       if (backend === 'expo-media-library') {
         const windowEnd = Math.min(sessionQueue.length, cursorIndex + 13);
         const unprobed: MediaAsset[] = [];
-        for (let i = cursorIndex; i < windowEnd; i += 1) {
+        for (let i = cursorIndex; i < windowEnd && unprobed.length < 4; i += 1) {
           const item = sessionQueue[i];
           if (item?.mediaType === 'video' && !probedCloudIdsRef.current.has(item.id)) {
             unprobed.push(item);
