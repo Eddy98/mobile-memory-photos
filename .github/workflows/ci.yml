@@ -39,12 +39,27 @@ jobs:
 
   ios-native-compile-check:
     name: Verify iOS Swift PhotoKit Module (Xcode)
-    runs-on: macos-15
+    runs-on: macos-26
     if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Select Xcode 26+ (Swift 6.2+)
+        run: |
+          ls -ld /Applications/Xcode*.app || true
+          XCODE_DEV=$(python3 -c '
+          import glob, re
+          apps = [p for p in glob.glob("/Applications/Xcode_26*.app") if "beta" not in p.lower()]
+          if apps:
+              print(max(apps, key=lambda p: [int(x) for x in re.findall(r"\d+", p)]) + "/Contents/Developer")
+          ')
+          if [ -n "$XCODE_DEV" ]; then
+            sudo xcode-select -s "$XCODE_DEV"
+          fi
+          xcodebuild -version
+          swift --version
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
