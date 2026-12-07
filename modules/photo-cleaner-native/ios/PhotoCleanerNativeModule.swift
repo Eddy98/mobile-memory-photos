@@ -571,9 +571,66 @@ public final class PhotoCleanerNativeModule: Module {
       return
     }
 
+    let isSloMo = asset.mediaSubtypes.contains(.videoHighFrameRate)
+    let isLocallyAvailable = self.isPrimaryResourceLocallyAvailable(asset)
+
+    // Fast path for local Slo-Mo videos: requesting `.original` returns a direct `AVURLAsset`
+    // in ~10ms instead of forcing a 20-60s `AVAssetExportSession` transcode of an `AVComposition`.
+    if isSloMo && isLocallyAvailable {
+      self.requestVideoAsset(
+        asset: asset,
+        version: .original,
+        deliveryMode: .automatic,
+        allowNetworkAccess: allowNetworkAccess,
+        cachedExportURL: cachedExportURL,
+        allowOriginalRetry: false,
+        promise: promise
+      )
+      return
+    }
+
+    // For iCloud & regular videos, `.mediumQualityFormat` delivers a ~720p streaming proxy
+    // (roughly 10x smaller & faster than downloading a 500MB-2GB 4K original from iCloud),
+    // while still returning the local high-res file immediately if already cached on device.
+    self.requestVideoAsset(
+      asset: asset,
+      version: .current,
+      deliveryMode: .mediumQualityFormat,
+      allowNetworkAccess: allowNetworkAccess,
+      cachedExportURL: cachedExportURL,
+      allowOriginalRetry: true,
+      promise: promise
+    )
+  }
+
+  private func isPrimaryResourceLocallyAvailable(_ asset: PHAsset) -> Bool {
+    let resources = PHAssetResource.assetResources(for: asset)
+    let preferredTypes: [PHAssetResourceType] = asset.mediaType == .video
+      ? [.fullSizeVideo, .video]
+      : [.fullSizePhoto, .photo]
+    let primary = preferredTypes.lazy.compactMap { t in resources.first(where: { $0.type == t }) }.first
+      ?? resources.first
+    if let primary, let localNum = PHAssetResourceSafeMetadata.locallyAvailable(for: primary) {
+      return localNum.boolValue
+    }
+    return false
+  }
+
+  private func requestVideoAsset(
+    asset: PHAsset,
+    version: PHVideoRequestOptionsVersion,
+    deliveryMode: PHVideoRequestOptionsDeliveryMode,
+    allowNetworkAccess: Bool,
+    cachedExportURL: URL,
+    allowOriginalRetry: Bool,
+    promise: Promise
+  ) {
+    let assetId = asset.localIdentifier
     let options = PHVideoRequestOptions()
-    options.deliveryMode = .automatic
-    options.version = .current
+    options.version = version
+    if version == .current {
+      options.deliveryMode = deliveryMode
+    }
     options.isNetworkAccessAllowed = allowNetworkAccess
     options.progressHandler = { [weak self] progress, _, _, _ in
       self?.sendEvent("onAssetDownloadProgress", [
@@ -613,7 +670,22 @@ public final class PhotoCleanerNativeModule: Module {
         return
       }
 
-      // Handle AVComposition (e.g., Slo-Mo or edited videos) by exporting a fast playable copy
+      // If `.current` returned an AVComposition (e.g., Slo-Mo or edited video) and the asset
+      // is local on device, try `.original` first for an instant direct file URL (~10ms).
+      if avAsset != nil && allowOriginalRetry && !isInCloud {
+        self.requestVideoAsset(
+          asset: asset,
+          version: .original,
+          deliveryMode: .automatic,
+          allowNetworkAccess: allowNetworkAccess,
+          cachedExportURL: cachedExportURL,
+          allowOriginalRetry: false,
+          promise: promise
+        )
+        return
+      }
+
+      // Final fallback for AVComposition that cannot resolve directly: export medium-quality MP4
       guard let composition = avAsset,
             let exportSession = AVAssetExportSession(
               asset: composition,

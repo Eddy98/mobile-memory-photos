@@ -40,13 +40,21 @@ interface PoolEntry {
 const MAX_HARD_POOL_ENTRIES = 5;
 
 /**
- * Debounce background preloads briefly so rapid flick-swiping past photos does not thrash
- * native AVPlayer creation/teardown; Priority 0 (active card) never waits on this debounce.
+ * Dual-lane concurrency limits:
+ * - Fast Local Lane: up to 2 local SSD videos preload in parallel (never blocked by iCloud!)
+ * - Polite iCloud Lane: max 1 background iCloud video at a time (never steals active Wi-Fi!)
  */
-const BACKGROUND_PRELOAD_DEBOUNCE_MS = 120;
+const MAX_LOCAL_CONCURRENCY = 2;
+const MAX_ICLOUD_CONCURRENCY = 1;
 
-/** Brief main-thread breather between sequential background video preloads. */
-const SEQUENTIAL_PRELOAD_YIELD_MS = 45;
+/** Short debounce for local videos (prevents thrashing during ultra-fast flick bursts). */
+const LOCAL_PRELOAD_DEBOUNCE_MS = 100;
+
+/**
+ * Linger debounce for background iCloud video downloads: ensures the user actually paused
+ * on the current card before starting a large iCloud video transfer.
+ */
+const ICLOUD_PRELOAD_DEBOUNCE_MS = 650;
 
 /** Brief grace delay before calling native SharedObject.release() after pause & unmount. */
 const NATIVE_RELEASE_DELAY_MS = 60;
@@ -66,7 +74,7 @@ function configurePlayerForPool(player: VideoPlayer, isLocal: boolean): void {
           waitsToMinimizeStalling: false,
         }
       : {
-          preferredForwardBufferDuration: 3.5,
+          preferredForwardBufferDuration: 3.0,
           waitsToMinimizeStalling: true,
         };
     player.bufferOptions = bufferOptions;
@@ -92,9 +100,29 @@ class VideoPreloadPool {
   private entries = new Map<string, PoolEntry>();
   private desiredIds = new Set<string>();
   private desiredQueue: PoolPreloadRequest[] = [];
-  private debounceTimer: ReturnType<typeof setTimeout> | null = null;
-  private isPumping = false;
+  private localDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private icloudDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private inFlightLocalIds = new Set<string>();
+  private inFlightICloudIds = new Set<string>();
+  private activeBusyAssetId: string | null = null;
   private resolveFallbackHandler: ((assetId: string) => Promise<string | null>) | null = null;
+
+  /**
+   * Tells the pool whether the currently visible front video is still loading.
+   * While the active video is loading, background iCloud downloads pause starting so the
+   * visible video gets 100% of Wi-Fi bandwidth and PhotoKit priority.
+   */
+  setActiveVideoBusy(assetId: string, busy: boolean): void {
+    if (!isNativeVideoPoolingSupported()) {
+      return;
+    }
+    if (busy) {
+      this.activeBusyAssetId = assetId;
+    } else if (this.activeBusyAssetId === assetId) {
+      this.activeBusyAssetId = null;
+      this.scheduleICloudPump();
+    }
+  }
 
   /**
    * Acquires an existing warm/in-flight preloaded VideoPlayer for `assetId`, or creates a fresh
@@ -173,6 +201,11 @@ class VideoPreloadPool {
    * if it has already scrolled outside the active/upcoming preload window.
    */
   releaseClaim(assetId: string, player: VideoPlayer): void {
+    if (this.activeBusyAssetId === assetId) {
+      this.activeBusyAssetId = null;
+      this.scheduleICloudPump();
+    }
+
     const entry = this.entries.get(assetId);
     if (!entry || entry.released || entry.player !== player) {
       return;
@@ -195,8 +228,9 @@ class VideoPreloadPool {
 
   /**
    * Synchronizes the pool against the ordered active + upcoming video targets.
-   * Stale unclaimed players are evicted immediately to free decoders; upcoming videos are
-   * preloaded sequentially in strict deck priority order after a short rapid-swipe debounce.
+   * Stale unclaimed players are evicted immediately to free decoders; upcoming local videos
+   * preload in parallel (Fast Local Lane) while upcoming iCloud videos preload politely
+   * after the active card settles (Polite iCloud Lane).
    */
   syncTargets(
     targets: PoolPreloadRequest[],
@@ -216,6 +250,11 @@ class VideoPreloadPool {
     this.desiredIds = new Set(desiredIdList);
     this.desiredQueue = targets;
 
+    // Clear stale busy marker if active card already advanced
+    if (this.activeBusyAssetId && !this.desiredIds.has(this.activeBusyAssetId)) {
+      this.activeBusyAssetId = null;
+    }
+
     // 1. Evict stale entries FIRST so hardware decoders are freed before allocating new ones.
     const { evictIds } = computeVideoPoolDiff(this.entries.keys(), desiredIdList);
     for (const staleId of evictIds) {
@@ -231,21 +270,11 @@ class VideoPreloadPool {
       }
     }
 
-    // 2. Debounce background preloads so rapid flick-swiping never thrashes AVPlayer creation.
-    if (this.debounceTimer) {
-      clearTimeout(this.debounceTimer);
-      this.debounceTimer = null;
-    }
+    // 2. Schedule Fast Local Lane (100ms debounce, concurrency 2)
+    this.scheduleLocalPump();
 
-    const hasUpcomingWork = targets.some((t) => !t.isActive && Boolean(t.uri));
-    if (!hasUpcomingWork) {
-      return;
-    }
-
-    this.debounceTimer = setTimeout(() => {
-      this.debounceTimer = null;
-      void this.pumpPreloadQueue();
-    }, BACKGROUND_PRELOAD_DEBOUNCE_MS);
+    // 3. Schedule Polite iCloud Lane (650ms linger debounce, concurrency 1, waits for active card)
+    this.scheduleICloudPump();
   }
 
   /**
@@ -253,11 +282,16 @@ class VideoPreloadPool {
    * or switching between demo mode and real library).
    */
   clearUnclaimed(): void {
-    if (this.debounceTimer) {
-      clearTimeout(this.debounceTimer);
-      this.debounceTimer = null;
+    if (this.localDebounceTimer) {
+      clearTimeout(this.localDebounceTimer);
+      this.localDebounceTimer = null;
+    }
+    if (this.icloudDebounceTimer) {
+      clearTimeout(this.icloudDebounceTimer);
+      this.icloudDebounceTimer = null;
     }
     this.desiredQueue = [];
+    this.activeBusyAssetId = null;
 
     for (const entry of Array.from(this.entries.values())) {
       if (entry.claimed) {
@@ -266,6 +300,143 @@ class VideoPreloadPool {
         this.destroyEntry(entry);
       }
     }
+  }
+
+  private scheduleLocalPump(): void {
+    if (this.localDebounceTimer) {
+      clearTimeout(this.localDebounceTimer);
+      this.localDebounceTimer = null;
+    }
+    const hasLocalWork = this.desiredQueue.some((t) => !t.isActive && t.isLocal && Boolean(t.uri));
+    if (!hasLocalWork) {
+      return;
+    }
+    this.localDebounceTimer = setTimeout(() => {
+      this.localDebounceTimer = null;
+      this.pumpLane(true);
+    }, LOCAL_PRELOAD_DEBOUNCE_MS);
+  }
+
+  private scheduleICloudPump(): void {
+    if (this.icloudDebounceTimer) {
+      clearTimeout(this.icloudDebounceTimer);
+      this.icloudDebounceTimer = null;
+    }
+    const hasICloudWork = this.desiredQueue.some(
+      (t) => !t.isActive && !t.isLocal && Boolean(t.uri)
+    );
+    if (!hasICloudWork || this.activeBusyAssetId !== null) {
+      return;
+    }
+    this.icloudDebounceTimer = setTimeout(() => {
+      this.icloudDebounceTimer = null;
+      if (this.activeBusyAssetId === null) {
+        this.pumpLane(false);
+      }
+    }, ICLOUD_PRELOAD_DEBOUNCE_MS);
+  }
+
+  private pumpLane(isLocalLane: boolean): void {
+    if (!isNativeVideoPoolingSupported()) {
+      return;
+    }
+    if (!isLocalLane && this.activeBusyAssetId !== null) {
+      return;
+    }
+
+    const inFlight = isLocalLane ? this.inFlightLocalIds : this.inFlightICloudIds;
+    const maxConcurrency = isLocalLane ? MAX_LOCAL_CONCURRENCY : MAX_ICLOUD_CONCURRENCY;
+
+    while (inFlight.size < maxConcurrency) {
+      const target = this.findNextUnpreloadedTarget(isLocalLane, inFlight);
+      if (!target) {
+        break;
+      }
+      inFlight.add(target.assetId);
+      void this.preloadSingleTarget(target, isLocalLane).finally(() => {
+        inFlight.delete(target.assetId);
+        // Continue pumping the same lane if more targets are waiting
+        this.pumpLane(isLocalLane);
+      });
+    }
+  }
+
+  private async preloadSingleTarget(
+    target: PoolPreloadRequest,
+    isLocalLane: boolean
+  ): Promise<void> {
+    if (!this.desiredIds.has(target.assetId)) {
+      return;
+    }
+    if (!isLocalLane && this.activeBusyAssetId !== null) {
+      return;
+    }
+
+    this.enforceHardCap();
+    let entry = this.entries.get(target.assetId);
+    if (!entry || entry.released) {
+      entry = this.createEntry(target.assetId, target.uri, target.isLocal);
+    }
+
+    if (entry.claimed || !this.desiredIds.has(target.assetId)) {
+      return;
+    }
+
+    entry.uri = target.uri;
+    entry.isLocal = target.isLocal;
+    entry.loadState = 'loading';
+    configurePlayerForPool(entry.player, target.isLocal);
+
+    try {
+      await entry.player.replaceAsync({ uri: target.uri });
+      if (entry.released) {
+        return;
+      }
+      if (!entry.claimed) {
+        safePauseAndSilence(entry.player);
+      }
+      if (entry.player.status === 'readyToPlay') {
+        entry.loadState = 'ready';
+      }
+    } catch {
+      if (!entry.released) {
+        entry.loadState = 'error';
+        if (!entry.claimed && !entry.triedBackgroundFallback && this.resolveFallbackHandler) {
+          await this.tryBackgroundFallback(entry);
+        }
+      }
+    }
+  }
+
+  private findNextUnpreloadedTarget(
+    isLocalLane: boolean,
+    inFlight: Set<string>
+  ): PoolPreloadRequest | null {
+    for (const target of this.desiredQueue) {
+      if (
+        target.isActive ||
+        target.isLocal !== isLocalLane ||
+        !target.uri ||
+        !this.desiredIds.has(target.assetId) ||
+        inFlight.has(target.assetId)
+      ) {
+        continue;
+      }
+      const existing = this.entries.get(target.assetId);
+      if (!existing || existing.released) {
+        return target;
+      }
+      if (existing.claimed) {
+        continue;
+      }
+      if (existing.uri !== target.uri) {
+        return target;
+      }
+      if (existing.loadState === 'idle') {
+        return target;
+      }
+    }
+    return null;
   }
 
   private createEntry(assetId: string, uri: string, isLocal: boolean): PoolEntry {
@@ -289,7 +460,6 @@ class VideoPreloadPool {
         if (entry.released) return;
         if (payload.status === 'readyToPlay') {
           entry.loadState = 'ready';
-          // Never let an unclaimed background player emit audio or play prematurely
           if (!entry.claimed) {
             safePauseAndSilence(entry.player);
           }
@@ -347,91 +517,10 @@ class VideoPreloadPool {
     }
   }
 
-  private async pumpPreloadQueue(): Promise<void> {
-    if (this.isPumping || !isNativeVideoPoolingSupported()) {
-      return;
-    }
-    this.isPumping = true;
-
-    try {
-      while (true) {
-        const nextTarget = this.findNextUnpreloadedTarget();
-        if (!nextTarget) {
-          break;
-        }
-
-        this.enforceHardCap();
-        let entry = this.entries.get(nextTarget.assetId);
-        if (!entry || entry.released) {
-          entry = this.createEntry(nextTarget.assetId, nextTarget.uri, nextTarget.isLocal);
-        }
-
-        // Skip if claimed while waiting
-        if (entry.claimed || !this.desiredIds.has(nextTarget.assetId)) {
-          continue;
-        }
-
-        entry.uri = nextTarget.uri;
-        entry.isLocal = nextTarget.isLocal;
-        entry.loadState = 'loading';
-        configurePlayerForPool(entry.player, nextTarget.isLocal);
-
-        try {
-          await entry.player.replaceAsync({ uri: nextTarget.uri });
-          if (entry.released) {
-            continue;
-          }
-          if (!entry.claimed) {
-            safePauseAndSilence(entry.player);
-          }
-          if (entry.player.status === 'readyToPlay') {
-            entry.loadState = 'ready';
-          }
-        } catch {
-          if (!entry.released) {
-            entry.loadState = 'error';
-            if (!entry.claimed && !entry.triedBackgroundFallback && this.resolveFallbackHandler) {
-              await this.tryBackgroundFallback(entry);
-            }
-          }
-        }
-
-        // Yield briefly so UI animations and active video stay silky smooth
-        await new Promise((resolve) => setTimeout(resolve, SEQUENTIAL_PRELOAD_YIELD_MS));
-      }
-    } finally {
-      this.isPumping = false;
-    }
-  }
-
-  private findNextUnpreloadedTarget(): PoolPreloadRequest | null {
-    for (const target of this.desiredQueue) {
-      if (target.isActive || !target.uri || !this.desiredIds.has(target.assetId)) {
-        continue;
-      }
-      const existing = this.entries.get(target.assetId);
-      if (!existing || existing.released) {
-        return target;
-      }
-      if (existing.claimed) {
-        continue;
-      }
-      // If URI upgraded (e.g. iCloud/Slo-Mo finished resolving to a local file:// URI)
-      if (existing.uri !== target.uri) {
-        return target;
-      }
-      if (existing.loadState === 'idle') {
-        return target;
-      }
-    }
-    return null;
-  }
-
   private enforceHardCap(): void {
     if (this.entries.size < MAX_HARD_POOL_ENTRIES) {
       return;
     }
-    // Prefer evicting unclaimed entries not in desiredIds first, then lowest-priority unclaimed entries
     for (const entry of Array.from(this.entries.values())) {
       if (this.entries.size < MAX_HARD_POOL_ENTRIES) {
         break;

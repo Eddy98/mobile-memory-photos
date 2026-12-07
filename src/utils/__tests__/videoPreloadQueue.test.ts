@@ -167,6 +167,27 @@ describe('selectVideosToPreload', () => {
 
     expect(targets).toEqual([]);
   });
+
+  it('caps Expo Go ph:// videos probed as iCloud to 1 and marks them non-local', () => {
+    const queue: MediaAsset[] = [
+      makeAsset('p0', 'photo'),
+      makeAsset('phCloud1', 'video', { isInCloud: true, videoUri: 'ph://phCloud1' }),
+      makeAsset('phCloud2', 'video', { isInCloud: true, videoUri: 'ph://phCloud2' }),
+      makeAsset('phLocal1', 'video', { isInCloud: false, videoUri: 'ph://phLocal1' }),
+    ];
+
+    const targets = selectVideosToPreload({
+      sessionQueue: queue,
+      cursorIndex: 0,
+      downloadStates: {},
+      allowICloudAutoDownload: true,
+      maxICloudVideosAhead: 1,
+    });
+
+    expect(targets.map((t) => t.asset.id)).toEqual(['phCloud1', 'phLocal1']);
+    expect(targets[0].isLocal).toBe(false);
+    expect(targets[1].isLocal).toBe(true);
+  });
 });
 
 describe('computeVideoPoolDiff', () => {

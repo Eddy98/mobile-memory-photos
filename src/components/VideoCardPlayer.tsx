@@ -56,6 +56,7 @@ function VideoCardPlayerView({
   assetId,
   uri,
   posterUri,
+  isLocal = true,
   player,
   isPooled,
   preloadedReadyOrInFlight,
@@ -72,6 +73,7 @@ function VideoCardPlayerView({
   onOpenFullscreen,
   onRequestFallbackUri,
 }: VideoCardPlayerViewProps) {
+  const defaultLoadingLabel = isLocal ? 'Loading video…' : 'Downloading from iCloud…';
   const [localMuted, setLocalMuted] = useState(defaultMuted);
   const muted = onMuteChange ? defaultMuted : localMuted;
   const [currentSec, setCurrentSec] = useState(0);
@@ -80,7 +82,7 @@ function VideoCardPlayerView({
     () => preloadedReadyOrInFlight && initialStatus === 'readyToPlay'
   );
   const [loadingStageLabel, setLoadingStageLabel] = useState<string | null>(() =>
-    preloadedReadyOrInFlight && initialStatus === 'readyToPlay' ? null : 'Loading video…'
+    preloadedReadyOrInFlight && initialStatus === 'readyToPlay' ? null : defaultLoadingLabel
   );
   const [failedMessage, setFailedMessage] = useState<string | null>(null);
 
@@ -234,7 +236,7 @@ function VideoCardPlayerView({
     consumedPreloadRef.current = true;
 
     const start = async () => {
-      const ok = await loadIntoPlayer(uri, 'Loading video…');
+      const ok = await loadIntoPlayer(uri, defaultLoadingLabel);
       if (!ok && !cancelled) {
         await advanceFallbackStage('Could not open primary video source');
       }
@@ -246,6 +248,7 @@ function VideoCardPlayerView({
     };
   }, [
     uri,
+    defaultLoadingLabel,
     preloadedReadyOrInFlight,
     initialLoadedUri,
     player,
@@ -468,6 +471,19 @@ function VideoCardPlayerView({
   const showPosterBehind = Boolean(posterUri) && !firstFrameRendered && !(isPlaying && currentSec > 0.05);
   const isPhPoster = Boolean(posterUri && posterUri.startsWith('ph://'));
 
+  // Tell the preload pool while the active video is loading so background iCloud downloads
+  // yield 100% of Wi-Fi & PhotoKit priority to the video the user is actually viewing.
+  useEffect(() => {
+    if (!isPooled) {
+      return;
+    }
+    const busy = effectivelyActive && isLoading;
+    videoPreloadPool.setActiveVideoBusy(assetId, busy);
+    return () => {
+      videoPreloadPool.setActiveVideoBusy(assetId, false);
+    };
+  }, [assetId, isPooled, effectivelyActive, isLoading]);
+
   return (
     <View style={styles.container}>
       {/* Keep crisp cached poster behind transparent VideoView until first video frame paints (0ms black flash) */}
@@ -504,7 +520,11 @@ function VideoCardPlayerView({
         {isLoading ? (
           <View style={styles.loadingPill}>
             <ActivityIndicator size="small" color={COLORS.white} />
-            <Text style={styles.loadingText}>{loadingStageLabel ?? 'Loading video…'}</Text>
+            <Text style={styles.loadingText}>
+              {!isLocal && (!loadingStageLabel || loadingStageLabel === 'Loading video…')
+                ? 'Downloading from iCloud…'
+                : (loadingStageLabel ?? defaultLoadingLabel)}
+            </Text>
           </View>
         ) : failedMessage ? null : !isPlaying ? (
           <View style={styles.centerPlayCircle}>

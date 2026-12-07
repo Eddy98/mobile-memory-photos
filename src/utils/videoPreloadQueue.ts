@@ -109,11 +109,14 @@ export function selectVideosToPreload(
     }
 
     const dlState = downloadStates[item.id];
-    const alreadyResolved = Boolean(dlState?.resolvedUri || item.videoUri);
+    const hasDownloadedLocalFile = Boolean(
+      dlState?.resolvedUri && dlState.resolvedUri.startsWith('file://')
+    );
 
-    // If this upcoming video is stored in iCloud and not yet locally available,
-    // honor the user's auto-download preference and cap concurrent iCloud preloads.
-    if (item.isInCloud && !alreadyResolved) {
+    // If this upcoming video is stored in iCloud and not yet downloaded to a local file
+    // (including Expo Go `ph://` handles probed as iCloud), honor the user's auto-download
+    // preference and cap background iCloud video preloads.
+    if (item.isInCloud && !hasDownloadedLocalFile) {
       if (!allowICloudAutoDownload) {
         continue;
       }

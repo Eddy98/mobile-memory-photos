@@ -444,12 +444,53 @@ export async function resolveAssetForViewing(
   }
 
   const handle = new MediaLibrary.Asset(asset.id);
+  // For Slo-Mo videos on iOS, requesting ORIGINAL bypasses `AVComposition` and returns the
+  // direct raw `.MOV` file in ~10ms instead of forcing a 30-60s HighestQuality transcode!
+  if (Platform.OS === 'ios' && asset.mediaType === 'video' && asset.subtypes.includes('slomo')) {
+    try {
+      const originalUri = await handle.getUri({
+        version: MediaLibrary.AssetUriVersion.ORIGINAL,
+      });
+      if (originalUri) {
+        return {
+          uri: originalUri,
+          isInCloud: false,
+          fromCache: false,
+        };
+      }
+    } catch {
+      // Fall through to CURRENT version below
+    }
+  }
+
   const uri = await handle.getUri();
   return {
     uri,
     isInCloud: false,
     fromCache: false,
   };
+}
+
+/**
+ * Fast zero-network check (~2ms) for whether a video/photo is offloaded to iCloud in Expo Go
+ * (uses `PHVideoRequestOptions.isNetworkAccessAllowed = false` under the hood).
+ */
+export async function probeAssetIsInCloud(
+  backend: MediaBackendMode,
+  asset: MediaAsset
+): Promise<boolean> {
+  if (backend !== 'expo-media-library' || Platform.OS !== 'ios') {
+    return asset.isInCloud;
+  }
+  try {
+    const handle = new MediaLibrary.Asset(asset.id);
+    if (typeof handle.getIsInCloud === 'function') {
+      return Boolean(await handle.getIsInCloud());
+    }
+  } catch {
+    // Non-fatal
+  }
+  return asset.isInCloud;
 }
 
 /**
@@ -537,7 +578,19 @@ export async function resolveVideoPlaybackFallbackUri(
 
   try {
     const handle = new MediaLibrary.Asset(asset.id);
-    const fileUri = await handle.getUri();
+    let fileUri: string | null = null;
+    if (Platform.OS === 'ios') {
+      try {
+        fileUri = await handle.getUri({
+          version: MediaLibrary.AssetUriVersion.ORIGINAL,
+        });
+      } catch {
+        fileUri = null;
+      }
+    }
+    if (!fileUri) {
+      fileUri = await handle.getUri();
+    }
     if (!fileUri) {
       return null;
     }

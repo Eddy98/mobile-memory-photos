@@ -39,6 +39,7 @@ import {
   openLimitedAccessPicker,
   prefetchImagesIntoMemory,
   prefetchUpcomingThumbnails,
+  probeAssetIsInCloud,
   requestLibraryPermission,
   resolveAssetForViewing,
   resolveLocalFileUri,
@@ -146,6 +147,8 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
   const isHydratedRef = useRef(false);
   const inflightThumbnailsRef = useRef<Set<string>>(new Set());
   const inflightMediaRef = useRef<Set<string>>(new Set());
+  const probedCloudIdsRef = useRef<Set<string>>(new Set());
+  const knownCloudIdsRef = useRef<Set<string>>(new Set());
   const downloadStatesRef = useRef<Record<string, AssetDownloadState>>({});
   const thumbnailUrisRef = useRef<Record<string, string>>({});
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -647,7 +650,7 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
   }, [visibleCards, sessionQueue, cursorIndex, backend, ensureAssetLoaded, ensureThumbnailLoaded]);
 
   // Compact signature that changes ONLY when a video in the active + 12-card lookahead window
-  // gains a resolved URI or enters an error state (ignores noisy iCloud progress ticks).
+  // gains a resolved URI, changes iCloud status, or enters an error state (ignores progress ticks).
   const upcomingVideoUriSignature = useMemo(() => {
     const end = Math.min(sessionQueue.length, cursorIndex + 13);
     const parts: string[] = [];
@@ -657,14 +660,17 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
         const dl = downloadStates[item.id];
         const resolved = dl?.resolvedUri ?? '';
         const errFlag = dl?.status === 'error' ? 'e' : '';
-        parts.push(`${item.id}:${resolved}:${errFlag}`);
+        const cloudFlag = item.isInCloud ? 'c' : 'l';
+        parts.push(`${item.id}:${resolved}:${errFlag}:${cloudFlag}`);
       }
     }
     return parts.join('|');
   }, [sessionQueue, cursorIndex, downloadStates]);
 
-  // Smart lookahead video preloading: keeps the next 3 upcoming videos pre-resolved AND
-  // pre-buffered in native AVPlayer / ExoPlayer decoders so swiping onto a video plays instantly.
+  // Smart dual-lane lookahead video preloading:
+  // - In Expo Go, first runs a ~2ms zero-network `getIsInCloud()` probe on upcoming videos so
+  //   iCloud videos NEVER flood Wi-Fi or block local SSD videos.
+  // - Keeps up to 3 upcoming local videos pre-buffered in parallel + at most 1 polite iCloud video.
   useEffect(() => {
     if (
       sessionQueue.length === 0 ||
@@ -675,58 +681,119 @@ export function CleanerProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    const targets = selectVideosToPreload({
-      sessionQueue,
-      cursorIndex,
-      downloadStates: downloadStatesRef.current,
-      allowICloudAutoDownload: preferences.downloadICloudOnCellular,
-    });
-
-    const poolRequests = targets
-      .filter((t) => Boolean(t.playableUri))
-      .map((t) => ({
-        assetId: t.asset.id,
-        uri: t.playableUri!,
-        isActive: t.isActive,
-        isLocal: t.isLocal,
-      }));
-
-    if (videoPoolResumeEpoch >= 0) {
-      videoPreloadPool.syncTargets(poolRequests, {
-        resolveFallbackUri: async (assetId: string) => {
-          const asset = assetById.get(assetId);
-          if (!asset) {
-            return null;
-          }
-          return await requestFallbackVideoUri(asset, 'export');
-        },
-      });
-    }
-
-    // Pre-resolve upcoming videos that need async URI export/download (e.g. Slo-Mo or up to
-    // 1 upcoming iCloud video when auto-download is enabled), after a brief grace delay so the
-    // currently visible card always gets priority.
-    const upcomingNeedingResolve = targets.filter((t) => !t.isActive && t.needsAssetResolution);
-    if (upcomingNeedingResolve.length === 0) {
-      return;
-    }
-
     let cancelled = false;
-    const resolveTimer = setTimeout(() => {
-      if (cancelled) return;
-      void (async () => {
-        for (const target of upcomingNeedingResolve) {
-          if (cancelled) return;
-          await ensureAssetLoaded(target.asset);
+    let resolveTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const runSync = async () => {
+      // On Expo Go (`expo-media-library`), check zero-network `getIsInCloud()` for unprobed
+      // videos in the lookahead window (~2ms each) before deciding local vs iCloud preload lanes.
+      if (backend === 'expo-media-library') {
+        const windowEnd = Math.min(sessionQueue.length, cursorIndex + 13);
+        const unprobed: MediaAsset[] = [];
+        for (let i = cursorIndex; i < windowEnd; i += 1) {
+          const item = sessionQueue[i];
+          if (item?.mediaType === 'video' && !probedCloudIdsRef.current.has(item.id)) {
+            unprobed.push(item);
+          }
         }
-      })();
-    }, 180);
+
+        if (unprobed.length > 0) {
+          const results = await Promise.all(
+            unprobed.map(async (video) => ({
+              id: video.id,
+              inCloud: await probeAssetIsInCloud(backend, video),
+            }))
+          );
+          if (cancelled) return;
+
+          const newlyDiscoveredCloud = new Set<string>();
+          for (const res of results) {
+            probedCloudIdsRef.current.add(res.id);
+            if (res.inCloud) {
+              knownCloudIdsRef.current.add(res.id);
+              newlyDiscoveredCloud.add(res.id);
+            }
+          }
+
+          if (newlyDiscoveredCloud.size > 0) {
+            setSessionQueue((prev) =>
+              prev.map((item) =>
+                newlyDiscoveredCloud.has(item.id) && !item.isInCloud
+                  ? { ...item, isInCloud: true }
+                  : item
+              )
+            );
+          }
+        }
+      }
+
+      if (cancelled) return;
+
+      // Apply any known probed iCloud flags immediately for this pass
+      const windowEnd = Math.min(sessionQueue.length, cursorIndex + 13);
+      const effectiveQueueSlice = sessionQueue.slice(cursorIndex, windowEnd).map((item) =>
+        item.mediaType === 'video' && !item.isInCloud && knownCloudIdsRef.current.has(item.id)
+          ? { ...item, isInCloud: true }
+          : item
+      );
+
+      const targets = selectVideosToPreload({
+        sessionQueue: effectiveQueueSlice,
+        cursorIndex: 0,
+        downloadStates: downloadStatesRef.current,
+        allowICloudAutoDownload: preferences.downloadICloudOnCellular,
+      });
+
+      const poolRequests = targets
+        .filter((t) => Boolean(t.playableUri))
+        .map((t) => ({
+          assetId: t.asset.id,
+          uri: t.playableUri!,
+          isActive: t.isActive,
+          isLocal: t.isLocal,
+        }));
+
+      if (videoPoolResumeEpoch >= 0) {
+        videoPreloadPool.syncTargets(poolRequests, {
+          resolveFallbackUri: async (assetId: string) => {
+            const asset = assetById.get(assetId);
+            if (!asset) {
+              return null;
+            }
+            return await requestFallbackVideoUri(asset, 'export');
+          },
+        });
+      }
+
+      // Pre-resolve upcoming videos that need async URI export/download (e.g. Slo-Mo or up to
+      // 1 upcoming iCloud video on native-ios when auto-download is enabled), after a brief
+      // grace delay so the currently visible card always gets priority.
+      const upcomingNeedingResolve = targets.filter((t) => !t.isActive && t.needsAssetResolution);
+      if (upcomingNeedingResolve.length === 0) {
+        return;
+      }
+
+      resolveTimer = setTimeout(() => {
+        if (cancelled) return;
+        void (async () => {
+          for (const target of upcomingNeedingResolve) {
+            if (cancelled) return;
+            await ensureAssetLoaded(target.asset);
+          }
+        })();
+      }, 220);
+    };
+
+    void runSync();
 
     return () => {
       cancelled = true;
-      clearTimeout(resolveTimer);
+      if (resolveTimer !== null) {
+        clearTimeout(resolveTimer);
+      }
     };
   }, [
+    backend,
     sessionQueue,
     cursorIndex,
     upcomingVideoUriSignature,
